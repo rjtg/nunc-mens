@@ -72,6 +72,17 @@ At 100,000 chunks, an unfiltered warm semantic hit spent a median 464 ms scannin
 
 The matrix recorded 72 standalone requests, 216 warm requests with byte-identical JSON to their standalone references, and 12 cold primers. Warm vector requests produced 48 misses and 96 exact hits. At 100,000 chunks, the three servers peaked at 1,451–1,474 MiB RSS. The 509 MiB index refreshed in 27.04 seconds with zero new embeddings. The full report separates these measurements, breaks latency and serial throughput down by scope, and includes p50, p95, p99, client RSS, startup, and stage medians. With this sample count, p95 and p99 report the observed maxima. [Raw measurements](../benchmarks/performance/results/paired-linux-x86_64.jsonl.gz) · [Reproduction instructions](../benchmarks/performance/README.md#resident-endpoint-comparison)
 
+### Unchanged watcher lock contention
+
+The server watcher now checks current input stamps under shared locks before an unchanged polling cycle can reach the model mutex or write locks. An isolated repeat on the same 100,000-chunk fixture used the keyword query `SPW-000000` with five standalone requests, a cold socket request, and five warm requests per build. Each build returned byte-identical JSON across transports. [Reproduction instructions](../benchmarks/performance/README.md#single-query-probe)
+
+| Build | Standalone median | Warm median | Largest warm request | Largest warm index-read stage |
+| --- | ---: | ---: | ---: | ---: |
+| Before | 1.941 s | 3.395 s | 23.433 s | 21.752 s |
+| Shared input check | 2.182 s | 3.048 s | 3.783 s | 0.731 ms |
+
+These are five warm observations per build. Largest observed requests describe the samples and leave longer-run tail behavior open. Freshness checking still accounts for seconds at this corpus size. Actual changes continue through reconciliation under write locks. Before and after binary SHA-256 values were `56b4f67b02f6f44d1cf996f3e1dc1eaf3408c3c5eb73ecc55ecf70218cd6a3d4` and `ee2cba546412aa6d74ddff863e96496633686d32dec098e057cb6377fda46ee1`. [Before data](../benchmarks/performance/results/watch-lock-before-100000-linux-x86_64.jsonl) · [After data](../benchmarks/performance/results/watch-lock-after-100000-linux-x86_64.jsonl)
+
 ## Source freshness shortcut at 100,000 chunks
 
 A controlled comparison ran the exact-file query `SPW-000000` against `docs/decisions/note-000000.md` on the same index. Each binary ran a fresh process per mode. An unchanged keyword-only reindex installed the source fingerprint used by the new binary. Both versions returned byte-identical JSON in every mode. [Raw measurements](../benchmarks/performance/results/freshness-100000-linux-x86_64.jsonl) · [Reproduction instructions](../benchmarks/performance/README.md#source-freshness-comparison)

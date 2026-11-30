@@ -138,6 +138,26 @@ impl<'a> Index<'a> {
         self.refresh_mode(&mut KeywordLayout, full, true)
     }
 
+    pub(crate) fn watch_is_current(&self, model: Model, cache: &mut ReadCache) -> Result<bool> {
+        let guard = Guard::acquire(self.repo, false)?;
+        let Some(reader) = self.read_mode(model, true, true, cache)? else {
+            return Ok(false);
+        };
+        let indexed = reader.freshness()?;
+        drop(reader);
+        let Some(indexed) = indexed else {
+            return Ok(false);
+        };
+        for id in guard.forgotten_ids() {
+            match crate::entries::path(self.repo, id).symlink_metadata() {
+                Ok(_) => return Ok(false),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error).context("inspect forgotten entry pending cleanup"),
+            }
+        }
+        crate::documents::stamps_match(self.repo, &guard.ledger, &indexed)
+    }
+
     fn refresh_mode(
         &self,
         embedder: &mut impl Embedder,
@@ -1009,6 +1029,54 @@ mod tests {
             }
             Ok(passages.iter().map(|_| vec![1.0, -0.5]).collect())
         }
+    }
+
+    #[test]
+    fn watcher_skips_current_index_and_detects_input_drift() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("repo");
+        fs::create_dir(&root)?;
+        let repo = Repo::new(&root)?;
+        let path = root.join("note.md");
+        fs::write(&path, "initial source")?;
+        repo.configure(&[PathBuf::from("note.md")], true)?;
+        let index = Index {
+            repo: &repo,
+            dir: temp.path().join("state"),
+        };
+        let mut cache = ReadCache::default();
+        assert!(!index.watch_is_current(MODEL, &mut cache)?);
+        let mut model = Mock::default();
+        index.refresh(&mut model, true)?;
+        assert!(index.watch_is_current(MODEL, &mut cache)?);
+
+        let replacement = root.join("replacement");
+        fs::write(&replacement, "changed source")?;
+        fs::rename(replacement, &path)?;
+        assert!(!index.watch_is_current(MODEL, &mut cache)?);
+        index.refresh(&mut model, false)?;
+        assert!(index.watch_is_current(MODEL, &mut cache)?);
+
+        fs::remove_file(path)?;
+        assert!(!index.watch_is_current(MODEL, &mut cache)?);
+        index.refresh(&mut model, false)?;
+        assert!(index.watch_is_current(MODEL, &mut cache)?);
+
+        let receipt = entries::persist(&repo, "new memory", ContextFields::default())?;
+        assert!(!index.watch_is_current(MODEL, &mut cache)?);
+        let original = fs::read(&receipt.path)?;
+        let mut guard = Guard::acquire(&repo, true)?;
+        let plan = guard.ledger.forget_plan(&repo, &[receipt.id])?;
+        guard.forget(&plan)?;
+        drop(guard);
+        index.refresh(&mut model, false)?;
+        assert!(index.watch_is_current(MODEL, &mut cache)?);
+
+        fs::write(&receipt.path, original)?;
+        assert!(!index.watch_is_current(MODEL, &mut cache)?);
+        index.refresh(&mut model, false)?;
+        assert!(!receipt.path.exists());
+        Ok(())
     }
 
     #[test]

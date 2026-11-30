@@ -239,3 +239,11 @@ The isolated development journal captured the decision to require transport outp
 The isolated development journal captured why short-memory review uses the shared offline token estimate. After `nunc reindex --keyword-only`, `nunc search --mode keyword --limit 1 --json ShortReview` recovered the decision at rank one. With the model cache set to a nonexistent path, `nunc short --max-tokens 60 --json` returned the decision with 52 estimated tokens and its repository-relative Markdown path. `nunc short --max-tokens 60 --ids` included its UUID, and the cache path remained absent.
 
 The CLI test covered an inclusive cutoff, a small section within a long entry, Markdown punctuation, Unicode, archived and forgotten entries, registered source exclusion, deterministic ties, and incompatible output flags. Formatting and Clippy with and without profiling passed. The default Rust suite passed 73 tests and skipped 16 opt-in model tests. The separately selected real-ONNX socket test initially reported the missing `NUNC_TEST_MODEL_CACHE` setting and passed after it was pointed at the prepared E5 cache. Cargo verified the touched files where Rust LSP diagnostics timed out or were stale.
+
+## Unchanged watcher cycles
+
+The isolated development journal recorded why the watcher compares input stamps before taking write locks. `nunc reindex --keyword-only` indexed 16 chunks with zero embeddings. `nunc search --mode keyword --limit 1 --ids WatchStamp` recovered the recorded entry first.
+
+The profiling comparator tested both release builds on the same 100,000-chunk fixture. Each build's standalone and resident JSON matched. Across five warm requests per build, the maximum index-read stage was 21.752 seconds before and 0.731 ms after the change. [Samples and method](BENCHMARK_SCALE.md#unchanged-watcher-lock-contention)
+
+Formatting, Clippy with and without profiling, 74 default Rust tests, and the opt-in E5 watcher test passed. The watcher tests cover source replacement and deletion, new entries, recovery of a restored tombstoned file, and restart. Cargo verified the files after Rust LSP diagnostics timed out.

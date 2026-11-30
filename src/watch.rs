@@ -1,5 +1,5 @@
-use crate::index::{Index, Refresh};
-use crate::model::SharedModel;
+use crate::index::{Index, ReadCache, Refresh};
+use crate::model::{MODEL, SharedModel};
 use crate::repo::Repo;
 use anyhow::{Context, Result, anyhow};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -31,18 +31,22 @@ pub(crate) fn during_capture(
 
 fn watch(repo: &Repo, model: &SharedModel, stop: Receiver<()>) {
     let mut last_error = None;
+    let mut cache = ReadCache::default();
     loop {
-        match model.with(repo, |model| Index::for_repo(repo)?.refresh(model, false)) {
-            Ok(Refresh {
+        match refresh_if_needed(repo, model, &mut cache) {
+            Ok(Some(Refresh {
                 documents,
                 embedded,
                 deleted,
-            }) => {
+            })) => {
                 if embedded + deleted > 0 || last_error.is_some() {
                     eprintln!(
                         "Indexed {documents} chunks ({embedded} embedded, {deleted} deleted)"
                     );
                 }
+                last_error = None;
+            }
+            Ok(None) => {
                 last_error = None;
             }
             Err(error) => {
@@ -57,4 +61,20 @@ fn watch(repo: &Repo, model: &SharedModel, stop: Receiver<()>) {
             break;
         }
     }
+}
+
+fn refresh_if_needed(
+    repo: &Repo,
+    model: &SharedModel,
+    cache: &mut ReadCache,
+) -> Result<Option<Refresh>> {
+    let index = Index::for_repo(repo)?;
+    // Missing and legacy indexes use the usual reconciliation path, as do probe
+    // errors. Refresh retains responsibility for migrations and diagnostics.
+    if index.watch_is_current(MODEL, cache).unwrap_or(false) {
+        return Ok(None);
+    }
+    model
+        .with(repo, |model| index.refresh(model, false))
+        .map(Some)
 }

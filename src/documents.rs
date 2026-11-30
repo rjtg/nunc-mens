@@ -443,6 +443,13 @@ pub(crate) fn snapshot_is_current(
     Ok(Snapshot::read(repo)?.digest == digest)
 }
 
+pub(crate) fn stamps_match(repo: &Repo, ledger: &Ledger, indexed: &str) -> Result<bool> {
+    Ok(InputObservations::read(repo, ledger)?
+        .fingerprint
+        .as_deref()
+        == Some(indexed))
+}
+
 pub(crate) fn reference_source(repo: &Repo, path: &Path) -> Result<Option<Document>> {
     if source_files(repo, &[path.to_path_buf()])?.contains(path)
         && let Some(file) = Sources::open(repo)?.file(path)?

@@ -198,6 +198,72 @@ fn captures_from_nested_paths_without_a_server() -> Result<()> {
 }
 
 #[test]
+fn fifo_metadata_and_direct_capture_share_the_same_search_projection() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let mut server = Server::start(&fixture, &["--boundary", "demo"])?;
+    {
+        let mut fifo = raw_writer(&fixture.local().join("input.fifo"))?;
+        fifo.write_all(b"author=body\n---\nplain: Markdown\n---\n--demo\n")?;
+        fifo.write_all(b"author=Codex\r\ncontext= a=b \r\nnunc-meta")?;
+        fifo.write_all(b"data:demo\r\nProjectionMarker FIFO\r\n--demo\n")?;
+        fifo.write_all(b"id=invalid\nnunc-metadata:demo\nDiscardMarker\n--demo\n")?;
+        fifo.write_all(
+            b"author=ignored\nnunc-metadata:demo\nDiscardMarker\nnunc-metadata:demo\n--demo\n",
+        )?;
+        fifo.write_all(b"AfterRejected\n--demo\n")?;
+    }
+    fixture.run(&[
+        "write",
+        "--meta",
+        "author=Codex",
+        "--meta",
+        "context= a=b ",
+        "ProjectionMarker direct",
+    ])?;
+    eventually(|| Ok(fixture.entries()?.len() == 4))?;
+    server.stop()?;
+    let entries = fixture.entries()?;
+    let mut bodies = entries
+        .iter()
+        .map(|entry| body(entry))
+        .collect::<Result<Vec<_>>>()?;
+    bodies.sort_unstable();
+    assert_eq!(
+        bodies,
+        [
+            "AfterRejected\n",
+            "ProjectionMarker FIFO\r\n",
+            "ProjectionMarker direct",
+            "author=body\n---\nplain: Markdown\n---\n",
+        ]
+    );
+
+    fixture.run(&["reindex", "--keyword-only"])?;
+    let results = fixture.json(&[
+        "search",
+        "--mode",
+        "keyword",
+        "--json",
+        "--filter",
+        "author=Codex",
+        "--filter",
+        "context= a=b ",
+        "ProjectionMarker",
+    ])?;
+    let hits = results["results"].as_array().context("missing results")?;
+    assert_eq!(hits.len(), 2);
+    for hit in hits {
+        assert_eq!(
+            hit["metadata"],
+            serde_json::json!({"author": "Codex", "context": " a=b "})
+        );
+    }
+    let after = fixture.json(&["search", "--mode", "keyword", "--json", "AfterRejected"])?;
+    assert!(after["results"][0].get("metadata").is_none());
+    Ok(())
+}
+
+#[test]
 fn fifo_preserves_raw_and_client_records_under_concurrency() -> Result<()> {
     let fixture = Fixture::new()?;
     let mut server = Server::start(&fixture, &["--boundary", "test-boundary"])?;
@@ -233,6 +299,30 @@ fn fifo_preserves_raw_and_client_records_under_concurrency() -> Result<()> {
             .spawn()?;
         clients.push(child);
         expected.push(msg);
+    }
+    {
+        // Raw writers that share a FIFO with cooperative clients use the same
+        // writer lock across the complete transfer, including split writes.
+        let lock = fs::File::options()
+            .read(true)
+            .write(true)
+            .open(fixture.local().join("write.lock"))?;
+        lock.lock()?;
+        let mut fifo = raw_writer(&fixture.local().join("input.fifo"))?;
+        for part in [
+            &b"author=raw\nnunc-met"[..],
+            &b"adata:test-boundary\nraw peer\n--test-boundary\n"[..],
+        ] {
+            eventually(|| match fifo.write(part) {
+                Ok(size) => {
+                    ensure!(size == part.len(), "partial raw metadata write");
+                    Ok(true)
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+                Err(error) => Err(error.into()),
+            })?;
+        }
+        expected.push("raw peer\n".to_owned());
     }
     for mut child in clients {
         assert!(child.wait()?.success());

@@ -78,7 +78,7 @@ Filters are case-sensitive exact matches and all supplied fields must match. A m
 
 Metadata-bearing writes save directly even while the FIFO server is running. Editing metadata in Markdown leaves the body and embeddings unchanged. Reindex or the full-scope watcher updates the indexed fields. Quote YAML strings that would otherwise parse as numbers, booleans, or null. Invalid, duplicate, or non-string custom fields stop reconciliation with an entry-specific error. Correct the header and retry.
 
-The CLI reads existing JSON front matter. Upgrade older clients before sharing entries that use the new block YAML format.
+The CLI reads existing JSON front matter. Upgrade older clients before sharing entries that use the new block YAML format. Raw FIFO producers can send optional metadata with a [session-specific separator](REPO_FIFO.md#optional-metadata).
 
 ### Persistent search
 

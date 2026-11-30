@@ -240,9 +240,9 @@ fn read_frames(
             }
             Ok(count) => {
                 parser.push(&bytes[..count], |record| {
-                    match record
-                        .and_then(|body| entries::persist(repo, &body, ContextFields::default()))
-                    {
+                    match record.and_then(|frame| {
+                        entries::persist_with_metadata(repo, &frame.body, frame.metadata)
+                    }) {
                         Ok(receipt) => {
                             let _ = writeln!(
                                 io::stdout().lock(),

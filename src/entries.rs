@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 pub const MAX_BODY: usize = 256 * 1024;
-const MAX_HEADER: usize = 16 * 1024;
+pub(crate) const MAX_HEADER: usize = 16 * 1024;
 const SYSTEM_FIELDS: &[&str] = &[
     "version",
     "id",

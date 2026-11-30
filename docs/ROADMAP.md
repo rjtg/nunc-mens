@@ -2,6 +2,8 @@
 
 ## Current capabilities
 
+[Version 0.3.0](RELEASE_0_3_0.md) adds repository and source diagnostics, persistent search, retrieval context controls, metadata, archive tools, and opt-in retrieval feedback.
+
 The 0.2.0 release provides worktree-local Markdown capture, FIFO writing with an optional foreground server, and local FastEmbed search over a rebuildable SQLite index. It supports registered read-only sources, structural and semantic chunks, context and provenance, recency and explanations, exact and semantic duplicate discovery, Git history and hook ingestion, external-summary consolidation, and explicit forget. The durable ledger owns archive and tombstone state. Issues #1–#7 are complete. [MVP plan](IMPLEMENTATION_PLAN.md) · [Milestone plan](M5_M9_PLAN.md) · [Verified workflows](DOGFOODING.md)
 
 ## Implementation order
@@ -19,6 +21,15 @@ The 0.2.0 release provides worktree-local Markdown capture, FIFO writing with an
 | Measured optimizations | #32 completed input manifests and scoped filtering. #39 measured lower lock contention from unchanged server refreshes. Use that baseline to prioritize any vector-scoring changes under #33. #31 completed bounded resident embedding reuse with measured hits and misses. Result caching remains evidence-gated. #27 requires a quality gain on #8. #34 requires evidence that exact scanning remains a bottleneck after simpler changes. | Skip optimizations without a measurable benefit. |
 
 The [#8 report](BENCHMARK_QMD.md) covers 306 measured queries over 16 documents and a separate exact-flag probe. The evidence supports opt-in exact-term and keyword retrieval under #9. Keep semantic as the default.
+
+## Next designs and measurements
+
+| Issue | Work and dependencies |
+| --- | --- |
+| [#44](https://github.com/rjtg/nunc-mens/issues/44) | The [evidence benchmark design](BENCHMARK_EVIDENCE_PLAN.md) separates document ranking, delivered evidence, chunking, model choice, and output budgets. The corpus, harness, and measurements are follow-up work. |
+| [#48](https://github.com/rjtg/nunc-mens/issues/48) | Measure watcher, freshness, and lock costs independently. Use paired trials to determine which layer accounts for latency before changing defaults or adding index modes. |
+| [#47](https://github.com/rjtg/nunc-mens/issues/47), [#45](https://github.com/rjtg/nunc-mens/issues/45), [#49](https://github.com/rjtg/nunc-mens/issues/49) | Use #48 to evaluate adaptive source sync, explicit publication, and configurable search freshness. Keep journal capture and visibility guarantees distinct from publication of external sources. |
+| [#46](https://github.com/rjtg/nunc-mens/issues/46) | Evaluate hierarchical shards against existing scoped SQLite reconciliation and exact scoring. Establish a measurable benefit and a rebuild strategy before considering implementation. |
 
 ## Audit notes and risks
 

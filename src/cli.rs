@@ -73,7 +73,7 @@ enum Action {
         #[arg(long, requires = "check_duplicates")]
         threshold: Option<f64>,
     },
-    /// Compare normalized content and semantic embeddings without changing entries.
+    /// Compare normalized content and semantic embeddings, or review candidates interactively.
     Duplicates {
         id: Option<String>,
         #[arg(long, default_value_t = DEFAULT_THRESHOLD)]
@@ -85,6 +85,9 @@ enum Action {
         /// Print verified exact duplicate IDs for explicit cleanup.
         #[arg(long, requires = "exact", conflicts_with_all = ["json", "raw"])]
         forget_ids: bool,
+        /// Review complete entries on a terminal and optionally forget one at a time.
+        #[arg(long, conflicts_with_all = ["json", "forget_ids"])]
+        interactive: bool,
         #[arg(long)]
         raw: bool,
         #[arg(long)]
@@ -500,9 +503,21 @@ fn execute(action: Action, argv: &[OsString]) -> Result<ExitCode> {
             limit,
             exact,
             forget_ids,
+            interactive,
             raw,
             json,
         } => {
+            if interactive {
+                duplicates::review::interactive(
+                    &repo,
+                    id.as_deref(),
+                    threshold,
+                    limit as usize,
+                    exact,
+                    raw,
+                )?;
+                return Ok(ExitCode::SUCCESS);
+            }
             let report =
                 duplicates::find(&repo, id.as_deref(), threshold, limit as usize, exact, raw)?;
             let mut out = io::stdout().lock();
@@ -1295,8 +1310,6 @@ fn refresh_pending(repo: &Repo) {
 
 const INLINE_GIT_REFRESH_LIMIT: usize = 256;
 
-const FORGET_WARNING: &str = "Surviving summaries, Git history, backups, and storage remnants may still contain this information.";
-
 fn forget(repo: &Repo, ids: &[Uuid], dry_run: bool, yes: bool, json: bool) -> Result<()> {
     if dry_run {
         return print_forget(
@@ -1313,7 +1326,10 @@ fn forget(repo: &Repo, ids: &[Uuid], dry_run: bool, yes: bool, json: bool) -> Re
             io::stdin().is_terminal(),
             "forget requires an interactive confirmation or --yes"
         );
-        eprint!("{}", format_forget(&plan, "confirmation required"));
+        eprint!(
+            "{}",
+            crate::forget::format_plan(&plan, "confirmation required")
+        );
         eprint!("Type yes to forget these entries: ");
         io::stderr().flush()?;
         let mut response = String::new();
@@ -1325,15 +1341,12 @@ fn forget(repo: &Repo, ids: &[Uuid], dry_run: bool, yes: bool, json: bool) -> Re
     }
     if !interactive {
         if json && !plan.targets.is_empty() {
-            eprint!("{}", format_forget(&plan, "forget"));
+            eprint!("{}", crate::forget::format_plan(&plan, "forget"));
         } else if !json {
-            print!("{}", format_forget(&plan, "forget"));
+            print!("{}", crate::forget::format_plan(&plan, "forget"));
         }
     }
-    guard.forget(&plan)?;
-    Index::for_repo(repo)?
-        .purge(guard.forgotten_ids())
-        .context("forget committed; retry forget or run nunc reindex --full to clean the index")?;
+    crate::forget::commit(repo, &mut guard, &plan)?;
     if json {
         print_forget(&plan, "forgotten", true)?;
     } else {
@@ -1348,32 +1361,12 @@ fn print_forget(plan: &ledger::ForgetPlan, status: &str, json: bool) -> Result<(
             "{}",
             serde_json::json!({"status": status, "targets": plan.targets,
             "already_forgotten": plan.already_forgotten, "dependencies": plan.dependencies,
-            "warnings": [FORGET_WARNING]})
+            "warnings": [crate::forget::WARNING]})
         );
     } else {
-        print!("{}", format_forget(plan, status));
+        print!("{}", crate::forget::format_plan(plan, status));
     }
     Ok(())
-}
-
-fn format_forget(plan: &ledger::ForgetPlan, status: &str) -> String {
-    let mut out = format!("Forget {status}\n");
-    for id in &plan.targets {
-        out.push_str(&format!("  {id}\n"));
-    }
-    for id in &plan.already_forgotten {
-        out.push_str(&format!("  {id} already forgotten\n"));
-    }
-    for dep in &plan.dependencies {
-        let kind = if dep.direct { "direct" } else { "transitive" };
-        out.push_str(&format!(
-            "  affected summary {} ({kind} dependency)\n",
-            dep.summary_id
-        ));
-    }
-    out.push_str(FORGET_WARNING);
-    out.push('\n');
-    out
 }
 
 fn git_action(repo: &Repo, command: GitAction) -> Result<()> {

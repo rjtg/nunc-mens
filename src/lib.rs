@@ -8,6 +8,7 @@ mod documents;
 mod duplicates;
 pub mod entries;
 pub mod fifo;
+mod forget;
 mod fs;
 mod git;
 mod index;

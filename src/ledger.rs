@@ -64,13 +64,13 @@ pub(crate) struct Applied {
     pub status: &'static str,
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Eq, Serialize)]
 pub(crate) struct Dependency {
     pub summary_id: Uuid,
     pub direct: bool,
 }
 
-#[derive(Serialize)]
+#[derive(PartialEq, Eq, Serialize)]
 pub(crate) struct ForgetPlan {
     pub targets: Vec<Uuid>,
     pub already_forgotten: Vec<Uuid>,

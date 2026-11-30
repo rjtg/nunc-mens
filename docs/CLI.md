@@ -9,7 +9,7 @@
 | `nunc write [--meta KEY=VALUE]... TEXT...` or `nunc write [--meta KEY=VALUE]... --stdin` | Queues ordinary capture via a live FIFO or saves directly. Metadata-bearing writes always save directly. |
 | `nunc serve [--boundary TOKEN] [--search-socket] [--source PATH]...` | Runs the foreground FIFO and refreshes the index from local files. |
 | `nunc watch [--source PATH]` | Reconciles local sources in the foreground with status on stderr. |
-| `nunc duplicates [ID] [--threshold N] [--limit N] [--exact] [--raw] [--json\|--forget-ids]` | Reviews duplicate groups or emits verified cleanup candidates. |
+| `nunc duplicates [ID] [--threshold N] [--limit N] [--exact] [--raw] [--json\|--forget-ids\|--interactive]` | Reviews duplicate groups or emits verified cleanup candidates. |
 | `nunc short [--max-tokens N] [--json\|--ids]` | Lists short active memories for manual review. |
 | `nunc diff OLD NEW` | Compares the original Markdown bodies of two selected memories. |
 | `nunc git ingest\|import\|sync\|hook` | Captures selected commit history or manages the post-commit hook. |
@@ -265,6 +265,10 @@ Both strategies preserve CommonMark heading paths and group blocks within a sect
 ### Duplicate discovery
 
 `nunc duplicates [ID] --json` groups exact matches by whitespace-normalized, case-sensitive SHA-256. Each group includes its stable ID, a reference entry, individual members and evidence, and suggested cleanup IDs. The reference is the oldest timestamped member by absolute time, with the ID breaking ties and untimestamped sources sorted last. The original `matches` array remains available for pairwise consumers. Passing an ID selects its exact group and restricts semantic pairs to that parent. An explicit ID serves as the semantic reference for those pairs.
+
+Run `nunc duplicates --interactive` to review full memory and source bodies on terminal stdin and stderr. The session shows the recommended keep entry, candidate IDs, paths, timestamps and match evidence. Use `--exact` for model-free review or `--raw` to include archived entries. Long bodies are paged and terminal control characters are shown as escaped text.
+
+At the action prompt, Enter skips the group, `k` keeps its entries, and `q` exits. Use `forget NUMBER` to select one memory, including the recommended keep entry if appropriate. Source files are read-only. The command shows the same dependency warnings as `nunc forget --dry-run` and requires the exact phrase `forget UUID` on a complete line. Enter, EOF, or Ctrl-C before confirmation leaves the entries intact. The command rechecks the reviewed entries and dependency plan before committing, then reloads groups after a deletion. Surviving summaries remain untouched. Interactive review conflicts with `--json` and `--forget-ids`.
 
 With the default 0.90 threshold, indexed passage comparisons can find paraphrases and similar passages. Each semantic member has direct evidence against its reference, with both matched chunk locations where applicable. A parent can appear in more than one group because two matches through a shared parent do not establish a third match. High similarity can flag conflicting revisions. Semantic matches are for review. `--limit` caps both group count and the retained pair list. `--exact` works without an index or model. Default discovery omits archived and undone entries. `--raw` includes them for review. Forgotten entries are always omitted.
 

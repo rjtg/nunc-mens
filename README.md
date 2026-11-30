@@ -54,6 +54,7 @@ Version 0.2.0 adds semantic retrieval of Markdown chunks with section and parent
 ```sh
 nunc search --context section --explain "Why did authentication fail?"
 nunc duplicates --json
+nunc duplicates --interactive --exact
 nunc duplicates --exact --forget-ids | xargs -r nunc forget --dry-run
 nunc short --max-tokens 50
 nunc diff "$old_id" "$new_id"

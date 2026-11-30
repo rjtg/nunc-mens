@@ -183,6 +183,32 @@ fn body(entry: &str) -> Result<&str> {
 }
 
 #[test]
+fn interactive_duplicates_rejects_redirected_streams_and_script_flags() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.log_id("duplicate review fixture")?;
+    fixture.log_id("duplicate review fixture")?;
+    let no_terminal = fixture
+        .nunc(&["duplicates", "--interactive", "--exact"])
+        .output()?;
+    assert!(!no_terminal.status.success());
+    assert!(no_terminal.stdout.is_empty());
+    assert!(
+        String::from_utf8(no_terminal.stderr)?.contains("requires terminals on stdin and stderr")
+    );
+    for flag in ["--json", "--forget-ids"] {
+        assert!(
+            !fixture
+                .nunc(&["duplicates", "--interactive", "--exact", flag])
+                .output()?
+                .status
+                .success()
+        );
+    }
+    assert_eq!(fixture.entries()?.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn reindex_keeps_redirected_stderr_and_stdout_compatible() -> Result<()> {
     let fixture = Fixture::new()?;
     let empty = fixture.run(&["reindex", "--keyword-only"])?;

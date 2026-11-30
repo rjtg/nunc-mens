@@ -285,3 +285,11 @@ A second trial held the memory lock during `nunc reindex --full --keyword-only`.
 In the isolated development journal, `nunc log` captured the stderr and cancellation design. `nunc reindex --keyword-only --no-progress` indexed 21 chunks, and keyword search for `ProgressDecision` recovered the note first.
 
 Formatting, both Clippy configurations and 86 default Rust tests passed. CLI tests covered terminal completion and a model-loading failure, empty and unchanged indexes, redirected stderr, `CI`, and `--no-progress`. The existing transactional tests exercised partial indexing failure and rollback. Cargo verified the source files where Rust LSP timed out. [CLI reference](CLI.md#reindex-progress)
+
+## Interactive duplicate review
+
+An isolated Git checkout ran `nunc duplicates --interactive --exact --raw` in a pseudo-terminal against two disposable notes and a dependent consolidation. The preview displayed the direct dependency warning. Ctrl-C at confirmation preserved the candidate. An external edit after the preview rejected an otherwise correct confirmation and preserved the entry. With the reviewed content restored, entering the exact UUID phrase removed only the selected note and left the other note and consolidation intact. Stdout remained empty.
+
+A second isolated checkout indexed two differently worded WAL notes with the local E5 model. `nunc duplicates --interactive --threshold 0.5` displayed both full bodies with semantic similarity. Quitting preserved both. The development journal recorded the revision and dependency checks, and keyword search for `DupReviewDecision` recovered that decision first.
+
+The default Rust suite passed all 92 enabled tests. Added tests covered non-terminal rejection, conflicting script flags, skip and keep actions, EOF and incomplete confirmation, full-body paging, escaped terminal controls, refreshed group state, and no-cascade dependency handling. Formatting and both Clippy configurations passed. Cargo verified files where Rust LSP diagnostics timed out. [Interactive review commands](CLI.md#duplicate-discovery)

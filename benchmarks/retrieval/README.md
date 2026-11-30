@@ -49,3 +49,11 @@ python3 -B benchmarks/retrieval/summarize.py "$scratch/modes.jsonl"
 ```
 
 The first three cases use the same database and tokenizer-based chunks. The offline case uses a separate database, an absent cache, and `reindex --keyword-only`. For the supplemental flag query, use a fresh scratch path and add `--query-file benchmarks/retrieval/queries-technical.json --rounds 1`.
+
+## Opt-in feedback
+
+Run `python3 -m benchmarks.retrieval.feedback feedback.json` from a source checkout with a versioned `nunc feedback export`. The JSON report shows observed reciprocal rank, precision among judged results, judgment coverage, unjudged runs, and judged runs with no known relevant hit, grouped by mode and category.
+
+For a controlled comparison, rerun the exact query with identical non-mode settings across semantic, keyword and hybrid modes, and supply the same non-sensitive case and category labels. The report pools judgments for the same chunk and content revision only within the same named case, category and index digest. Conflicting judgments remain unknown. Cases with more than one observed mode also appear in the paired report. Query text is omitted from collection, so the analyst is responsible for pairing equivalent runs.
+
+The report describes explicit observations on returned results. Sparse or selective judgment can bias the estimates. Unjudged entries provide no evidence of irrelevance, and this export cannot estimate corpus recall. The labeled fixture remains available for broader evaluation.

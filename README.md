@@ -37,6 +37,8 @@ Run `nunc watch` in the foreground to keep registered sources and memories index
 
 Use `nunc write --meta author=codex "Record a decision"` to attach user-supplied provenance. Add `--filter author=codex` to a search to limit ranking to matching entries. [Metadata reference](docs/CLI.md#filter-by-entry-metadata)
 
+Add `--record-feedback` to a ranked search when you want to label its results and evaluate retrieval offline. [Feedback commands](docs/CLI.md#opt-in-retrieval-feedback)
+
 ```sh
 nunc serve --source docs --source src
 # In another shell in the same worktree:

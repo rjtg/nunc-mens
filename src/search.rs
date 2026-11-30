@@ -24,6 +24,8 @@ pub(crate) use budget::{Encoding as BudgetEncoding, Usage as BudgetUsage};
 
 #[derive(Serialize)]
 pub(crate) struct Results {
+    #[serde(skip)]
+    pub index_digest: String,
     pub mode_used: &'static str,
     pub repo_id: String,
     pub warnings: Vec<String>,
@@ -863,6 +865,7 @@ pub(crate) fn search_with(
             .with_fusion(fusion_counts)
     });
     Ok(Results {
+        index_digest: digest,
         mode_used: options.mode.name(),
         repo_id: repo.id.clone(),
         warnings: warning.into_iter().collect(),

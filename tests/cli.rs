@@ -183,6 +183,140 @@ fn body(entry: &str) -> Result<&str> {
 }
 
 #[test]
+fn feedback_is_opt_in_private_and_handles_stale_and_corrupt_runs() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let marker = "SensitiveFeedbackQuery";
+    let secret = format!("{marker} this private body must never enter the evaluation file");
+    let target = fixture.log_id(&secret)?;
+    fixture.run(&["reindex", "--keyword-only"])?;
+    let search = ["search", "--mode", "keyword", "--json", marker];
+    let ordinary = fixture.run(&search)?;
+    let store = fs::read_dir(&fixture.state)?
+        .next()
+        .context("state directory not created")??
+        .path()
+        .join("feedback");
+    assert!(!store.exists());
+    assert_eq!(
+        fixture.json(&["feedback", "export"])?["runs"],
+        serde_json::json!([])
+    );
+    assert!(!store.exists());
+    let mut args = search.to_vec();
+    args.extend([
+        "--record-feedback",
+        "--feedback-case",
+        "case-a",
+        "--feedback-category",
+        "locking",
+    ]);
+    let recorded = fixture.run(&args)?;
+    assert_eq!(recorded.stdout, ordinary.stdout);
+    let diagnostics = String::from_utf8(recorded.stderr)?;
+    let run = diagnostics
+        .trim()
+        .strip_prefix("Feedback query ID ")
+        .context("missing feedback ID")?;
+    let export = fixture.run(&["feedback", "export"])?;
+    let printed = String::from_utf8(export.stdout)?;
+    assert!(!printed.contains(marker) && !printed.contains(&secret) && !printed.contains(".md"));
+    let data: Value = serde_json::from_str(&printed)?;
+    assert_eq!(data["runs"][0]["query_id"], run);
+    assert_eq!(data["runs"][0]["mode"], "keyword");
+    assert_eq!(data["runs"][0]["parameters"]["case"], "case-a");
+    let hit = &data["runs"][0]["results"][0];
+    assert_eq!(hit["parent_id"], target);
+    let chunk = hit["chunk_id"].as_str().context("missing chunk ID")?;
+    assert!(
+        !fixture
+            .nunc(&[
+                "feedback",
+                "label",
+                "--query-id",
+                &uuid::Uuid::new_v4().to_string(),
+                "--relevant",
+                chunk
+            ])
+            .output()?
+            .status
+            .success()
+    );
+    assert!(
+        !fixture
+            .nunc(&[
+                "feedback",
+                "label",
+                "--query-id",
+                run,
+                "--relevant",
+                "unknown"
+            ])
+            .output()?
+            .status
+            .success()
+    );
+    fixture.run(&[
+        "feedback",
+        "label",
+        "--query-id",
+        run,
+        "--relevant",
+        &target,
+    ])?;
+    fixture.run(&[
+        "feedback",
+        "label",
+        "--query-id",
+        run,
+        "--not-relevant",
+        chunk,
+    ])?;
+    let data = fixture.json(&["feedback", "export"])?;
+    assert_eq!(
+        data["runs"][0]["judgments"],
+        serde_json::json!({chunk: "not-relevant"})
+    );
+    let note = fixture.local().join("entries").join(format!("{target}.md"));
+    let original = fs::read(&note)?;
+    let mut changed = original.clone();
+    changed.extend_from_slice(b" changed");
+    fs::write(&note, changed)?;
+    let stale = fixture
+        .nunc(&["feedback", "label", "--query-id", run, "--relevant", chunk])
+        .output()?;
+    assert!(!stale.status.success());
+    assert!(String::from_utf8(stale.stderr)?.contains("result has changed"));
+    fs::write(note, original)?;
+    fixture.run(&["forget", &target, "--yes"])?;
+    let forgotten = fixture
+        .nunc(&["feedback", "label", "--query-id", run, "--relevant", chunk])
+        .output()?;
+    assert!(!forgotten.status.success());
+    assert!(String::from_utf8(forgotten.stderr)?.contains("unavailable or forgotten"));
+    fs::write(store.join("runs.json"), b"{corrupt")?;
+    assert!(
+        !fixture
+            .nunc(&["feedback", "export"])
+            .output()?
+            .status
+            .success()
+    );
+    assert!(
+        !fixture
+            .nunc(&["feedback", "clear"])
+            .output()?
+            .status
+            .success()
+    );
+    fixture.run(&["feedback", "clear", "--yes"])?;
+    assert_eq!(
+        fixture.json(&["feedback", "export"])?["runs"],
+        serde_json::json!([])
+    );
+    Ok(())
+}
+
+#[test]
 fn interactive_duplicates_rejects_redirected_streams_and_script_flags() -> Result<()> {
     let fixture = Fixture::new()?;
     fixture.log_id("duplicate review fixture")?;

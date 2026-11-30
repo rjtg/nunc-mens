@@ -7,6 +7,7 @@ mod diff;
 mod documents;
 mod duplicates;
 pub mod entries;
+mod feedback;
 pub mod fifo;
 mod forget;
 mod fs;

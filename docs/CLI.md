@@ -69,6 +69,24 @@ Use `--no-progress` to suppress terminal output. Redirecting stderr or setting `
 
 Default limit is 5, with a range of 1–1000. `--type` selects memories or sources. An empty result set is successful.
 
+### Opt-in retrieval feedback
+
+```sh
+nunc search "SQLite writer coordination" --mode hybrid --json \
+  --record-feedback --feedback-case case-01 --feedback-category concurrency
+nunc feedback label --query-id "$query_id" --relevant "$chunk_id"
+nunc feedback label --query-id "$query_id" --not-relevant "$other_chunk_id"
+nunc feedback export > feedback.json
+python3 -m benchmarks.retrieval.feedback feedback.json
+nunc feedback clear --yes
+```
+
+Recording is off by default. An opted-in ranked search emits `Feedback query ID UUID` on stderr and keeps its regular stdout format. The same mechanism applies through a current server. Use the JSON result's `matched_chunk.id`, or a parent ID that appeared only once in the run. A new judgment replaces the previous judgment for that run and result. Unknown results, forgotten memories and changed bodies cannot receive new judgments. Earlier observations remain in the dataset until cleared.
+
+The local dataset excludes query text, snippets, paths, metadata values and filter values. It retains IDs, content fingerprints, ranks, scores, timing, index and model identity, and coarse query parameters. Case and category labels are optional user-supplied slugs. Use non-sensitive labels and review exports before sharing them. Identifiers and content fingerprints may allow correlation with other data. The store resides in the private repository state directory under `feedback/`. Index rebuilds leave it intact. The 8 MiB cap requires exporting or clearing when full. Clear removes the live dataset, while exported copies and backups follow their own retention.
+
+Judgments support offline analysis only. They leave ranking and durable notes under their existing rules. Missing labels reflect unknown relevance. Run the offline report from a source checkout. [Evaluation method](../benchmarks/retrieval/README.md#opt-in-feedback)
+
 ### Filter by entry metadata
 
 ```sh

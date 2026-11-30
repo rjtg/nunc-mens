@@ -122,6 +122,11 @@ enum Action {
     },
     /// Search by semantic similarity or list recorded activities by date.
     Search(SearchArgs),
+    /// Inspect or label explicitly recorded retrieval runs.
+    Feedback {
+        #[command(subcommand)]
+        command: FeedbackAction,
+    },
     /// List recorded memory and Git events in chronological order.
     Timeline {
         #[command(flatten)]
@@ -365,6 +370,15 @@ struct SearchArgs {
     /// Use the running repository search socket.
     #[arg(long)]
     server: bool,
+    /// Save sanitized retrieval evidence locally and print its query ID on stderr.
+    #[arg(long)]
+    record_feedback: bool,
+    /// Optional non-sensitive label for paired offline comparisons.
+    #[arg(long, requires = "record_feedback", value_parser = crate::feedback::slug)]
+    feedback_case: Option<String>,
+    /// Optional non-sensitive category for offline failure analysis.
+    #[arg(long, requires = "record_feedback", value_parser = crate::feedback::slug)]
+    feedback_category: Option<String>,
     #[arg(required_unless_present_any = ["similar_to", "yesterday", "date", "since", "from", "to"], num_args = 1..)]
     query: Vec<String>,
     /// Rank other documents using this memory UUID or registered file.
@@ -414,6 +428,31 @@ struct SearchArgs {
     /// Radius around each match, such as 2h.
     #[arg(long, requires = "related_by")]
     window: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum FeedbackAction {
+    /// Record or replace a relevance judgment for a returned result.
+    Label {
+        #[arg(long)]
+        query_id: Uuid,
+        #[arg(
+            long,
+            conflicts_with = "not_relevant",
+            required_unless_present = "not_relevant",
+            value_name = "RESULT_ID"
+        )]
+        relevant: Option<String>,
+        #[arg(long, value_name = "RESULT_ID")]
+        not_relevant: Option<String>,
+    },
+    /// Print the local feedback dataset as versioned JSON.
+    Export,
+    /// Remove the feedback dataset for this repository.
+    Clear {
+        #[arg(long, required = true)]
+        yes: bool,
+    },
 }
 
 pub fn run() -> ExitCode {
@@ -579,6 +618,26 @@ fn execute(action: Action, argv: &[OsString]) -> Result<ExitCode> {
                 }
             }
         }
+        Action::Feedback { command } => match command {
+            FeedbackAction::Label {
+                query_id,
+                relevant,
+                not_relevant,
+            } => {
+                let (result, judgment) = match (relevant, not_relevant) {
+                    (Some(result), None) => (result, crate::feedback::Judgment::Relevant),
+                    (None, Some(result)) => (result, crate::feedback::Judgment::NotRelevant),
+                    _ => anyhow::bail!("supply exactly one of --relevant or --not-relevant"),
+                };
+                crate::feedback::label(&repo, query_id, &result, judgment)?;
+                println!("Recorded judgment for {query_id}");
+            }
+            FeedbackAction::Export => crate::feedback::export(&repo, &mut io::stdout().lock())?,
+            FeedbackAction::Clear { yes: _ } => {
+                crate::feedback::clear(&repo)?;
+                println!("Cleared feedback");
+            }
+        },
         Action::Search(args) => {
             let mut out = io::stdout().lock();
             let mut err = io::stderr().lock();
@@ -663,6 +722,9 @@ fn render_search(
 ) -> Result<()> {
     let SearchArgs {
         server: _,
+        record_feedback,
+        feedback_case,
+        feedback_category,
         query,
         similar_to,
         mode,
@@ -712,6 +774,7 @@ fn render_search(
     };
     checkpoint()?;
     if query.is_empty() && similar_to.is_none() {
+        ensure!(!record_feedback, "feedback requires a ranked search");
         ensure!(
             options.time.restricted(),
             "provide a query, an example or a date filter"
@@ -734,8 +797,32 @@ fn render_search(
     let query = similar_to
         .as_deref()
         .map_or(search::Query::Text(&text), search::Query::Example);
+    let params = record_feedback.then(|| crate::feedback::Parameters {
+        case: feedback_case,
+        category: feedback_category.unwrap_or_else(|| {
+            if similar_to.is_some() {
+                "example".into()
+            } else {
+                "text".into()
+            }
+        }),
+        limit: limit as usize,
+        source_filters: source.len() + source_file.len(),
+        metadata_filters: metadata_filter.len(),
+        time_filtered: options.time.restricted(),
+        kind: kind.map(|kind| kind.as_str().into()),
+        budget_tokens: max_tokens,
+        raw,
+        example: similar_to.is_some(),
+    });
+    let started = std::time::Instant::now();
     let found = search::search_with(repo, query, options, model, cache, checkpoint)?;
     checkpoint()?;
+    if let Some(parameters) = params {
+        let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let id = crate::feedback::record(repo, &found, parameters, elapsed)?;
+        writeln!(err, "Feedback query ID {id}")?;
+    }
     let _format = profile::span(Stage::Format);
     if json {
         serde_json::to_writer(&mut *out, &found)?;

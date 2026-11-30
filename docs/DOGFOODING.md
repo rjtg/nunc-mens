@@ -293,3 +293,9 @@ An isolated Git checkout ran `nunc duplicates --interactive --exact --raw` in a 
 A second isolated checkout indexed two differently worded WAL notes with the local E5 model. `nunc duplicates --interactive --threshold 0.5` displayed both full bodies with semantic similarity. Quitting preserved both. The development journal recorded the revision and dependency checks, and keyword search for `DupReviewDecision` recovered that decision first.
 
 The default Rust suite passed all 92 enabled tests. Added tests covered non-terminal rejection, conflicting script flags, skip and keep actions, EOF and incomplete confirmation, full-body paging, escaped terminal controls, refreshed group state, and no-cascade dependency handling. Formatting and both Clippy configurations passed. Cargo verified files where Rust LSP diagnostics timed out. [Interactive review commands](CLI.md#duplicate-discovery)
+
+## Opt-in retrieval feedback
+
+In a temporary Git checkout, two development notes captured the separate feedback transaction and terminal-only progress decisions. Real E5 indexing produced two embeddings. The same paraphrased question about feedback locking ran in semantic, keyword and hybrid modes with one explicit case and category. Two results per run received explicit judgments. The offline report showed full judgment coverage, judged precision 0.5 and observed reciprocal rank 1.0 for each mode. This is a single paired smoke case. The export omitted query and note text, paths and filenames. Clear left an empty export.
+
+Formatting, both Clippy configurations, 93 default Rust tests and all seven retrieval Python tests passed. The CLI test verified byte-identical search stdout with and without recording, repeated labels, unknown IDs, changed and forgotten entries, and clearing a corrupt store. Cargo and Python tests verified the files where LSP diagnostics were unavailable or timed out. [Feedback commands](CLI.md#opt-in-retrieval-feedback)

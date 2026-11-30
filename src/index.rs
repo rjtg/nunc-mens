@@ -1,12 +1,14 @@
 use crate::chunk::{self, Chunk, Strategy};
 use crate::documents::{Document, InputManifest, Kind, MatchedChunk, Provenance, Snapshot};
-use crate::entries::{Commit, EntryKind};
+use crate::entries::{Commit, EntryKind, UserMetadata};
 use crate::fs::{effective_uid, lockfile, private_dir, sync_dir};
 use crate::ledger::Guard;
 use crate::repo::{Repo, hash};
 use crate::vectors::{self, Embedder, Model};
 use anyhow::{Context, Result, ensure};
-use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, Transaction, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, params, params_from_iter,
+};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io;
@@ -48,6 +50,29 @@ const SCOPED_ROWS: &str = "
         AND d.path<json_extract(scope.value,'$[1]')
 ";
 const BATCH: usize = 16;
+const METADATA_SCHEMA: &str = "
+    CREATE TABLE IF NOT EXISTS entry_metadata (
+        parent_id TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value TEXT NOT NULL,
+        PRIMARY KEY(parent_id,key)
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX IF NOT EXISTS entry_metadata_values ON entry_metadata(key,value,parent_id);
+    CREATE TRIGGER IF NOT EXISTS delete_entry_metadata AFTER DELETE ON parents BEGIN
+        DELETE FROM entry_metadata WHERE parent_id=old.id;
+    END;
+";
+
+fn metadata_predicate(binding: &str) -> String {
+    format!(
+        "parent_id IN (
+            SELECT metadata.parent_id FROM json_each({binding}) AS filter
+            JOIN entry_metadata AS metadata ON metadata.key=filter.key AND metadata.value=filter.value
+            GROUP BY metadata.parent_id
+            HAVING count(*) = (SELECT count(*) FROM json_each({binding}))
+        )"
+    )
+}
 const SCHEMA: &str = "
     CREATE TABLE metadata (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -111,6 +136,7 @@ pub(crate) struct Reader {
     pub digest: String,
     pub strategy: Strategy,
     dimensions: usize,
+    has_entry_metadata: bool,
 }
 
 impl<'a> Index<'a> {
@@ -156,6 +182,9 @@ impl<'a> Index<'a> {
         let Some(reader) = self.read_mode(model, true, true, cache)? else {
             return Ok(false);
         };
+        if !reader.has_entry_metadata {
+            return Ok(false);
+        }
         let manifest = reader.input_manifest()?;
         drop(reader);
         match manifest {
@@ -169,6 +198,9 @@ impl<'a> Index<'a> {
         let Some(reader) = self.read_mode(model, true, true, cache)? else {
             return Ok(false);
         };
+        if !reader.has_entry_metadata {
+            return Ok(false);
+        }
         let indexed = reader.freshness()?;
         drop(reader);
         let Some(indexed) = indexed else {
@@ -235,6 +267,7 @@ impl<'a> Index<'a> {
                 if digest == snapshot.digest && (keyword_only || semantic_ready(&connection)?) {
                     let tx = connection.transaction()?;
                     ensure_keyword_schema(&tx)?;
+                    tx.execute_batch(METADATA_SCHEMA)?;
                     store_search_metadata(&tx, &snapshot)?;
                     tx.commit()?;
                     return Ok(Refresh {
@@ -405,12 +438,18 @@ impl<'a> Index<'a> {
             let chunking: String =
                 conn.query_row("SELECT chunking FROM metadata", [], |row| row.get(0))?;
             let strategy = serde_json::from_str(&chunking)?;
+            let has_entry_metadata = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='entry_metadata')",
+                [],
+                |row| row.get(0),
+            )?;
             Ok(Some(Reader {
                 conn,
                 _lock: lock,
                 digest,
                 strategy,
                 dimensions: model.dimensions,
+                has_entry_metadata,
             }))
         };
         open_reader().with_context(|| {
@@ -595,6 +634,7 @@ fn update_rows(
     let model = embedder.model();
     let transaction = conn.transaction()?;
     ensure_keyword_schema(&transaction)?;
+    transaction.execute_batch(METADATA_SCHEMA)?;
     let mut complete = !keyword_only || semantic_ready(&transaction)?;
     transaction.execute_batch(
         "
@@ -656,6 +696,9 @@ fn update_rows(
                 layout
             }
         };
+        if parent.provenance.kind == Kind::Memory {
+            store_entry_metadata(&transaction, id, &parent.provenance.metadata)?;
+        }
         report.documents += layout.len();
         let mut changed = Vec::new();
         for data in chunk_rows(parent, &layout)? {
@@ -721,6 +764,22 @@ fn update_rows(
     store_search_metadata(&transaction, &snapshot)?;
     transaction.commit()?;
     Ok(report)
+}
+
+fn store_entry_metadata(tx: &Transaction<'_>, parent: &str, values: &UserMetadata) -> Result<()> {
+    let fields = serde_json::to_string(values)?;
+    tx.prepare_cached(
+        "DELETE FROM entry_metadata WHERE parent_id=?1 AND key NOT IN (SELECT key FROM json_each(?2))",
+    )?
+    .execute(params![parent, fields])?;
+    if !values.is_empty() {
+        tx.prepare_cached(
+            "INSERT INTO entry_metadata SELECT ?1,key,value FROM json_each(?2) WHERE true
+             ON CONFLICT(parent_id,key) DO UPDATE SET value=excluded.value WHERE value!=excluded.value",
+        )?
+        .execute(params![parent, fields])?;
+    }
+    Ok(())
 }
 
 struct ChunkData<'a> {
@@ -837,6 +896,7 @@ impl Reader {
         kind: Option<Kind>,
         query: &str,
         indexed_scope: Option<&str>,
+        metadata: Option<&str>,
         include: impl Fn(&str) -> bool,
         mut visit: impl FnMut(IndexedRow<'_, '_>, Option<f64>, bool) -> Result<()>,
     ) -> Result<()> {
@@ -854,10 +914,22 @@ impl Reader {
             && query.bytes().all(|ch| ch.is_ascii_hexdigit()))
         .then(|| format!("{}*", query.to_ascii_lowercase()));
         let literal = single.then_some(query);
+        let predicate = self.metadata_filter(metadata, "?8")?;
+        let (tagged_rows, lexical_scope, exact_scope) = if metadata.is_some() {
+            (
+                format!(
+                    ", tagged AS MATERIALIZED (SELECT rowid FROM documents WHERE true{predicate})"
+                ),
+                " AND rowid IN (SELECT rowid FROM tagged)",
+                " AND d.rowid IN (SELECT rowid FROM tagged)",
+            )
+        } else {
+            (String::new(), "", "")
+        };
         let sql = format!(
-            "WITH selected AS MATERIALIZED ({SCOPED_ROWS}), lexical AS MATERIALIZED (
+            "WITH selected AS MATERIALIZED ({SCOPED_ROWS}){tagged_rows}, lexical AS MATERIALIZED (
                 SELECT rowid, bm25(chunk_terms) AS quality FROM chunk_terms
-                WHERE chunk_terms MATCH ?2 AND (?1 IS NULL OR rowid IN (SELECT rowid FROM selected))
+                WHERE chunk_terms MATCH ?2 AND (?1 IS NULL OR rowid IN (SELECT rowid FROM selected)){lexical_scope}
              ), exact AS MATERIALIZED (
                 SELECT d.rowid FROM documents d WHERE ?3 IS NOT NULL AND d.parent_id=?3
                 UNION
@@ -878,18 +950,24 @@ impl Reader {
              FROM hits h JOIN documents d ON d.rowid=h.rowid
              LEFT JOIN lexical l ON l.rowid=h.rowid LEFT JOIN exact e ON e.rowid=h.rowid
              WHERE (?7 IS NULL OR d.kind=?7)
-                AND (?1 IS NULL OR d.rowid IN (SELECT rowid FROM selected))",
+                AND (?1 IS NULL OR d.rowid IN (SELECT rowid FROM selected)){exact_scope}",
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let mut rows = stmt.query(params![
+        let bindings = [
             indexed_scope,
-            expression,
-            parent,
+            Some(expression.as_str()),
+            parent.as_deref(),
             path.as_ref().and_then(|value| value.to_str()),
-            sha,
+            sha.as_deref(),
             literal,
             kind.map(Kind::as_str),
-        ])?;
+            metadata,
+        ];
+        let mut rows = stmt.query(params_from_iter(
+            bindings
+                .into_iter()
+                .take(7 + usize::from(metadata.is_some())),
+        ))?;
         while let Some(row) = rows.next()? {
             let path = row.get_ref(2)?.as_str()?;
             if include(path) {
@@ -917,6 +995,29 @@ impl Reader {
                     row.get(0)
                 })?;
         Ok(serde_json::from_str(&value)?)
+    }
+
+    pub(crate) fn user_metadata(&self, id: &str) -> Result<UserMetadata> {
+        if !self.has_entry_metadata {
+            return Ok(UserMetadata::new());
+        }
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT key,value FROM entry_metadata WHERE parent_id=?1")?;
+        Ok(stmt
+            .query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    fn metadata_filter(&self, metadata: Option<&str>, binding: &str) -> Result<String> {
+        if metadata.is_none() {
+            return Ok(String::new());
+        }
+        ensure!(
+            self.has_entry_metadata,
+            "entry metadata index is absent; run nunc reindex or nunc reindex --keyword-only"
+        );
+        Ok(format!(" AND {}", metadata_predicate(binding)))
     }
 
     pub(crate) fn parent(&self, id: &str) -> Result<String> {
@@ -977,32 +1078,34 @@ impl Reader {
         include: impl Fn(&str) -> bool,
         visit: impl FnMut(IndexedRow<'_, '_>, &[f32]) -> Result<()>,
     ) -> Result<()> {
-        self.scan_scoped(kind, None, include, visit)
+        self.scan_scoped(kind, None, None, include, visit)
     }
 
     pub(crate) fn scan_scoped(
         &self,
         kind: Option<Kind>,
         indexed_scope: Option<&str>,
+        metadata: Option<&str>,
         include: impl Fn(&str) -> bool,
         mut visit: impl FnMut(IndexedRow<'_, '_>, &[f32]) -> Result<()>,
     ) -> Result<()> {
         let predicate = if indexed_scope.is_some() {
             format!("(?2 IS NULL OR kind=?2) AND rowid IN ({SCOPED_ROWS})")
         } else {
-            "(?1 IS NULL OR kind=?1)".to_owned()
+            "(?2 IS NULL OR kind=?2)".to_owned()
         };
+        let metadata_predicate = self.metadata_filter(metadata, "?3")?;
         let sql = format!(
             "SELECT id, kind, path, timestamp, line_start, line_end, text, vector, parent_id, chunk, section_start, section_end
-             FROM documents WHERE {predicate}"
+             FROM documents WHERE {predicate}{metadata_predicate}"
         );
         let mut stmt = self.conn.prepare_cached(&sql)?;
-        let kind = kind.map(Kind::as_str);
-        let mut rows = if let Some(scope) = indexed_scope {
-            stmt.query(params![scope, kind])?
-        } else {
-            stmt.query([kind])?
-        };
+        let bindings = [indexed_scope, kind.map(Kind::as_str), metadata];
+        let mut rows = stmt.query(params_from_iter(
+            bindings
+                .into_iter()
+                .take(2 + usize::from(metadata.is_some())),
+        ))?;
         while let Some(row) = rows.next()? {
             let path: &str = row.get_ref(2)?.as_str()?;
             if !include(path) {
@@ -1083,6 +1186,7 @@ impl IndexedRow<'_, '_> {
             matched_chunk: self.matched()?,
             entry_kind: None,
             git: None,
+            metadata: Default::default(),
             visibility: None,
         };
         Ok((source, row.get(6)?))
@@ -1126,6 +1230,51 @@ mod tests {
             }
             Ok(passages.iter().map(|_| vec![1.0, -0.5]).collect())
         }
+    }
+
+    #[test]
+    fn metadata_only_refresh_preserves_vectors_and_replaces_projection() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("repo");
+        fs::create_dir(&root)?;
+        let repo = Repo::new(&root)?;
+        let index = Index {
+            repo: &repo,
+            dir: temp.path().join("state"),
+        };
+        let receipt = entries::persist_with_metadata(
+            &repo,
+            "a stable passage",
+            entries::parse_metadata(["author=first", "status=active"])?,
+        )?;
+        let mut model = Mock::default();
+        assert_eq!(index.refresh(&mut model, true)?.embedded, 1);
+        let owner = receipt.id.to_string();
+        let yaml = fs::read_to_string(&receipt.path)?
+            .replace("author: first\n", "author: second\n")
+            .replace("status: active\n", "");
+        fs::write(&receipt.path, yaml)?;
+        assert!(!index.watch_is_current(MODEL, &mut ReadCache::default())?);
+        assert_eq!(index.refresh(&mut model, false)?.embedded, 0);
+        let reader = index.read(MODEL)?.context("missing test index")?;
+        assert_eq!(
+            reader.user_metadata(&owner)?,
+            entries::parse_metadata(["author=second"])?
+        );
+        let mut scored = 0;
+        reader.scan_scoped(
+            None,
+            None,
+            Some(r#"{"author":"second"}"#),
+            |_| true,
+            |_, vector| {
+                assert_eq!(vector, [1.0, -0.5]);
+                scored += 1;
+                Ok(())
+            },
+        )?;
+        assert_eq!(scored, 1);
+        Ok(())
     }
 
     #[test]
@@ -1336,6 +1485,7 @@ mod tests {
         reader.scan_keyword(
             None,
             "WriterLock",
+            None,
             None,
             |_| true,
             |_, bm25, exact| {

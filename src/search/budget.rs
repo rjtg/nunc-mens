@@ -370,6 +370,7 @@ mod tests {
                     matched_chunk: Some(matched),
                     entry_kind: None,
                     git: None,
+                    metadata: Default::default(),
                     visibility: None,
                 },
                 text: String::new(),

@@ -35,6 +35,8 @@ Semantic search is the default. For exact terms such as error codes, paths and f
 
 Run `nunc watch` in the foreground to keep registered sources and memories indexed as they change. Use `nunc watch --source docs/decisions` to limit updates to a path under a registered source. [Watcher reference](docs/CLI.md#watch-registered-sources)
 
+Use `nunc write --meta author=codex "Record a decision"` to attach user-supplied provenance. Add `--filter author=codex` to a search to limit ranking to matching entries. [Metadata reference](docs/CLI.md#filter-by-entry-metadata)
+
 ```sh
 nunc serve --source docs --source src
 # In another shell in the same worktree:

@@ -151,6 +151,7 @@ mod tests {
                 line_end: None,
                 matched_chunk: None,
                 entry_kind: Some(EntryKind::Memory),
+                metadata: Default::default(),
                 git: None,
                 visibility: None,
             },

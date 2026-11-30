@@ -119,6 +119,7 @@ pub(crate) struct Options<'a> {
     pub kind: Option<Kind>,
     pub sources: &'a [PathBuf],
     pub source_files: &'a [PathBuf],
+    pub metadata_filter: &'a crate::entries::UserMetadata,
     pub context: ContextMode,
     pub sort: Sort,
     pub recency_boost: Option<f64>,
@@ -261,6 +262,7 @@ fn materialize(
         let (mut source, mut text) = row.document()?;
         if source.kind == Kind::Memory {
             (source.entry_kind, source.git) = reader.origin(&candidate.parent)?;
+            source.metadata = reader.user_metadata(&candidate.parent)?;
         }
         source.visibility = candidate.visibility;
         let matched_text = if options.explain && options.max_tokens.is_none() {
@@ -438,7 +440,14 @@ pub(crate) fn dated(repo: &Repo, options: &Options<'_>) -> Result<Vec<DatedEvent
         return Ok(Vec::new());
     }
     let guard = Guard::acquire(repo, false)?;
-    timeline::events(repo, &guard.ledger, options.raw, options.time, None)
+    let mut events = timeline::events(repo, &guard.ledger, options.raw, options.time, None)?;
+    events.retain(|event| {
+        options
+            .metadata_filter
+            .iter()
+            .all(|(key, value)| event.event.source.metadata.get(key) == Some(value))
+    });
+    Ok(events)
 }
 
 pub(crate) fn search(repo: &Repo, query: Query<'_>, options: Options<'_>) -> Result<Results> {
@@ -683,11 +692,15 @@ pub(crate) fn search_with(
     } else {
         filter.indexed_scope()?
     };
+    let metadata = (!options.metadata_filter.is_empty())
+        .then(|| serde_json::to_string(options.metadata_filter))
+        .transpose()?;
     if options.mode != Mode::Keyword {
         let _scan = profile::span(Stage::VectorScan);
         reader.scan_scoped(
             filter.kind,
             indexed_scope.as_deref(),
+            metadata.as_deref(),
             include,
             |row, vector| visit(row, Evidence::Vector(vector)),
         )?;
@@ -701,6 +714,7 @@ pub(crate) fn search_with(
             filter.kind,
             text,
             indexed_scope.as_deref(),
+            metadata.as_deref(),
             |path| {
                 if hybrid {
                     let _filter = profile::span(Stage::SourceFilter);
@@ -932,6 +946,7 @@ mod tests {
             kind: None,
             sources: &["./docs/design/".into(), "./.nunc/entries/".into()],
             source_files: &["other/file".into()],
+            metadata_filter: &Default::default(),
             context: ContextMode::Chunk,
             sort: Sort::Semantic,
             recency_boost: None,

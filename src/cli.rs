@@ -65,6 +65,9 @@ enum Action {
     Write {
         #[command(flatten)]
         input: Capture,
+        /// Attach a flat string field as KEY=VALUE. Repeat for multiple fields.
+        #[arg(long = "meta", value_name = "KEY=VALUE")]
+        metadata: Vec<String>,
         #[arg(long)]
         check_duplicates: bool,
         #[arg(long, requires = "check_duplicates")]
@@ -384,6 +387,9 @@ struct SearchArgs {
     /// Restrict results to this exact registered source file. Repeat to add files.
     #[arg(long)]
     source_file: Vec<PathBuf>,
+    /// Match an exact metadata field as KEY=VALUE. Repeat to require all fields.
+    #[arg(long = "filter", value_name = "KEY=VALUE")]
+    metadata_filter: Vec<String>,
     #[arg(long, value_enum, default_value = "chunk")]
     context: ContextMode,
     #[arg(long, value_enum, default_value = "semantic")]
@@ -458,10 +464,12 @@ fn execute(action: Action, argv: &[OsString]) -> Result<ExitCode> {
         } => fifo::serve_with_search(&repo, boundary, &source, search_socket)?,
         Action::Write {
             input,
+            metadata,
             check_duplicates,
             threshold,
         } => {
             let body = input.body()?;
+            let metadata = entries::parse_metadata(metadata.iter().map(String::as_str))?;
             if check_duplicates {
                 let threshold = threshold.unwrap_or(DEFAULT_THRESHOLD);
                 ensure!(
@@ -473,7 +481,12 @@ fn execute(action: Action, argv: &[OsString]) -> Result<ExitCode> {
                     Err(error) => eprintln!("nunc: duplicate check unavailable: {error:#}"),
                 }
             }
-            match fifo::write(&repo, &body)? {
+            let delivery = if metadata.is_empty() {
+                fifo::write(&repo, &body)?
+            } else {
+                Delivery::Saved(entries::persist_with_metadata(&repo, &body, metadata)?)
+            };
+            match delivery {
                 Delivery::Queued => println!("Queued for FIFO delivery"),
                 Delivery::Saved(receipt) => print_receipt(receipt),
             }
@@ -640,6 +653,7 @@ fn render_search(
         kind,
         source,
         source_file,
+        metadata_filter,
         context,
         sort,
         recency_boost,
@@ -650,12 +664,14 @@ fn render_search(
         window,
     } = args;
     let markdown = matches!(format, Some(SearchFormat::Markdown));
+    let metadata_filter = entries::parse_metadata(metadata_filter.iter().map(String::as_str))?;
     let options = search::Options {
         mode,
         limit: limit as usize,
         kind,
         sources: &source,
         source_files: &source_file,
+        metadata_filter: &metadata_filter,
         context: if ids { ContextMode::Chunk } else { context },
         sort,
         recency_boost,
@@ -1181,6 +1197,7 @@ fn consolidate(repo: &Repo, command: Consolidation) -> Result<()> {
                     kind: Some(Kind::Memory),
                     sources: &[],
                     source_files: &[],
+                    metadata_filter: &Default::default(),
                     context: ContextMode::Parent,
                     sort: Sort::Semantic,
                     recency_boost: Some(0.0),

@@ -429,6 +429,189 @@ fn no_fifo_reader_falls_back_and_runtime_symlinks_are_rejected() -> Result<()> {
 }
 
 #[test]
+fn metadata_filters_are_exact_and_run_before_keyword_top_k() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let top = fixture.log_id("MetadataNeedle")?;
+    let body = format!("MetadataNeedle {}", "supporting details ".repeat(150));
+    let output = fixture.run(&[
+        "write",
+        "--meta",
+        "author=Codex",
+        "--meta",
+        "tagline= x=y ",
+        "--meta",
+        "empty=",
+        &body,
+    ])?;
+    let output = String::from_utf8(output.stdout)?;
+    let selected = output
+        .split_whitespace()
+        .nth(1)
+        .context("missing saved id")?;
+    fs::create_dir(fixture.repo.join("docs"))?;
+    fs::write(fixture.repo.join("docs/other.md"), "MetadataNeedle")?;
+    fixture.run(&["reindex", "--keyword-only", "--source", "docs"])?;
+    let rows = |more: &[&str]| -> Result<Value> {
+        let mut command = vec![
+            "search",
+            "--mode",
+            "keyword",
+            "--limit",
+            "1",
+            "--json",
+            "MetadataNeedle",
+        ];
+        command.extend_from_slice(more);
+        Ok(fixture.json(&command)?["results"].clone())
+    };
+    assert_eq!(rows(&["--type", "memory"])?[0]["id"], top);
+    let filtered = rows(&[
+        "--filter",
+        "author=Codex",
+        "--filter",
+        "tagline= x=y ",
+        "--filter",
+        "empty=",
+    ])?;
+    assert_eq!(filtered[0]["id"], selected);
+    assert_eq!(filtered[0]["metadata"]["tagline"], " x=y ");
+    assert_eq!(rows(&["--filter", "author=codex"])?, serde_json::json!([]));
+    assert_eq!(
+        rows(&["--filter", "author=Codex", "--source", "docs"])?,
+        serde_json::json!([])
+    );
+    let ids = fixture.run(&[
+        "search",
+        "--mode",
+        "keyword",
+        "--ids",
+        "--filter",
+        "author=Codex",
+        "MetadataNeedle",
+    ])?;
+    assert_eq!(String::from_utf8(ids.stdout)?.trim(), selected);
+    let markdown = fixture.run(&[
+        "search",
+        "--mode",
+        "keyword",
+        "--format",
+        "markdown",
+        "--filter",
+        "author=Codex",
+        "MetadataNeedle",
+    ])?;
+    assert!(String::from_utf8(markdown.stdout)?.contains(selected));
+
+    let path = fixture
+        .local()
+        .join("entries")
+        .join(format!("{selected}.md"));
+    let durable = fs::read_to_string(&path)?;
+    fs::write(&path, durable.replace("author: Codex\n", "author: 19\n"))?;
+    let invalid = fixture.nunc(&["reindex", "--keyword-only"]).output()?;
+    assert!(!invalid.status.success());
+    assert!(
+        String::from_utf8(invalid.stderr)?.contains("metadata value for author must be a string")
+    );
+    assert_eq!(rows(&["--filter", "author=Codex"])?[0]["id"], selected);
+    fs::write(path, durable)?;
+    fixture.run(&["reindex", "--full", "--keyword-only"])?;
+    assert_eq!(rows(&["--filter", "author=Codex"])?[0]["id"], selected);
+
+    fixture.run(&["archive", selected])?;
+    assert_eq!(rows(&["--filter", "author=Codex"])?, serde_json::json!([]));
+    assert_eq!(
+        rows(&["--filter", "author=Codex", "--raw"])?[0]["id"],
+        selected
+    );
+    fixture.run(&["forget", selected, "--yes"])?;
+    assert_eq!(
+        rows(&["--filter", "author=Codex", "--raw"])?,
+        serde_json::json!([])
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the explicitly prepared ONNX model cache"]
+fn real_metadata_filters_cover_vector_modes_and_watch_edits() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    fixture.cache = real_model_cache()?;
+    let body = "MetadataVector documents how to rotate the authentication key.";
+    let reference = fixture.log_id(body)?;
+    let output = fixture.run(&["write", "--meta", "owner=old", body])?;
+    let receipt = String::from_utf8(output.stdout)?;
+    let selected = receipt
+        .split_whitespace()
+        .nth(1)
+        .context("missing saved ID")?;
+    fixture.run(&["reindex"])?;
+    for mode in ["semantic", "hybrid"] {
+        let result = fixture.json(&[
+            "search",
+            "--mode",
+            mode,
+            "--limit",
+            "1",
+            "--json",
+            "--filter",
+            "owner=old",
+            body,
+        ])?;
+        assert_eq!(result["results"][0]["id"], selected);
+    }
+    let result = fixture.json(&[
+        "search",
+        "--similar-to",
+        &reference,
+        "--json",
+        "--filter",
+        "owner=old",
+    ])?;
+    assert_eq!(result["results"][0]["id"], selected);
+
+    let mut watcher = Server(
+        fixture
+            .nunc(&["watch"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    let path = fixture
+        .local()
+        .join("entries")
+        .join(format!("{selected}.md"));
+    let before = fs::read_to_string(&path)?;
+    ensure!(before.contains("owner: old\n"), "missing owner field");
+    fs::write(path, before.replace("owner: old\n", "owner: new\n"))?;
+    eventually(|| {
+        let result = fixture.json(&[
+            "search",
+            "--mode",
+            "keyword",
+            "--json",
+            "--filter",
+            "owner=new",
+            "MetadataVector",
+        ])?;
+        Ok(result["results"][0]["id"] == selected)
+    })?;
+    let old = fixture.json(&[
+        "search",
+        "--mode",
+        "keyword",
+        "--json",
+        "--filter",
+        "owner=old",
+        "MetadataVector",
+    ])?;
+    assert_eq!(old["results"], serde_json::json!([]));
+    watcher.stop()?;
+    Ok(())
+}
+
+#[test]
 fn foreground_watch_validates_scope_and_waits_for_a_missing_model() -> Result<()> {
     let fixture = Fixture::new()?;
     fs::create_dir(fixture.repo.join("docs"))?;

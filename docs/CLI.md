@@ -6,7 +6,7 @@
 | `nunc log [--tag TAG]... [--repo LABEL] TEXT...` | Saves a durable Markdown file and prints its ID and path. |
 | `nunc log [--tag TAG]... [--repo LABEL] --stdin` | Reads a note from redirected stdin through EOF and saves it directly. |
 | `nunc TEXT...` | Shorthand for `log` when the first argument is ordinary text and does not name a command. |
-| `nunc write TEXT...` or `nunc write --stdin` | Queues capture via a live FIFO or saves directly when the server is unavailable. |
+| `nunc write [--meta KEY=VALUE]... TEXT...` or `nunc write [--meta KEY=VALUE]... --stdin` | Queues ordinary capture via a live FIFO or saves directly. Metadata-bearing writes always save directly. |
 | `nunc serve [--boundary TOKEN] [--search-socket] [--source PATH]...` | Runs the foreground FIFO and refreshes the index from local files. |
 | `nunc watch [--source PATH]` | Reconciles local sources in the foreground with status on stderr. |
 | `nunc duplicates [ID] [--threshold N] [--limit N] [--exact] [--raw] [--json\|--forget-ids]` | Reviews duplicate groups or emits verified cleanup candidates. |
@@ -18,7 +18,7 @@
 | `nunc unarchive ID... [--dry-run] [--json]` | Restores manually archived memories. |
 | `nunc forget ID... [--dry-run\|--yes] [--json]` | Deletes only the specified entries after warning about dependencies. |
 | `nunc reindex [--full] [--keyword-only] [--source PATH]...` | Reconciles changes or publishes a separately staged full rebuild. |
-| `nunc search [QUERY...\|--similar-to ID_OR_FILE] [--server] [--mode semantic\|keyword\|hybrid] [--yesterday\|--date DATE\|--since DURATION\|--from START --to END] [--limit N] [--max-tokens N] [--json\|--ids\|--format markdown] [--type memory\|source] [--source PATH]... [--source-file FILE]...` | Searches by text or example, or lists original events for a time filter. |
+| `nunc search [QUERY...\|--similar-to ID_OR_FILE] [--filter KEY=VALUE]... [--server] [--mode semantic\|keyword\|hybrid] [--yesterday\|--date DATE\|--since DURATION\|--from START --to END] [--limit N] [--max-tokens N] [--json\|--ids\|--format markdown] [--type memory\|source] [--source PATH]... [--source-file FILE]...` | Searches by text or example, or lists original events for a time filter. |
 | `nunc timeline [--yesterday\|--date DATE\|--since DURATION\|--from START --to END] [--group-by day\|topic] [--entry-kind KIND] [--around ID --window DURATION] [--json\|--ids] [--raw]` | Lists recorded activity or finds neighboring records around a known ID. |
 | `nunc topics [--yesterday\|--since DURATION\|--around ID --window DURATION] [--threshold N] [--json\|--ids] [--raw]` | Groups recorded activity using existing indexed embeddings. |
 | `nunc models download` | Explicitly downloads and validates the pinned model and tokenizer. |
@@ -62,6 +62,23 @@ Edits between checks are coalesced and changes become visible after a successful
 ## Search output
 
 Default limit is 5, with a range of 1–1000. `--type` selects memories or sources. An empty result set is successful.
+
+### Filter by entry metadata
+
+```sh
+nunc write --meta author=codex --meta project=backend --meta type=decision "Use SQLite WAL for concurrent reads"
+nunc write --meta author=claude --meta project=backend "Investigate writer lock waits"
+nunc search "SQLite concurrency" --filter project=backend --filter author=codex --json
+nunc search --mode keyword WAL --filter project=backend --ids
+```
+
+Repeat `--meta` to set flat string fields in the entry's YAML front matter. Keys start with an ASCII letter or underscore and may then contain ASCII letters, digits, underscores, periods, and hyphens. Existing system fields and `created_at` are reserved. Each key may appear once. Only the first equals sign separates the key and value. Empty values are permitted and whitespace is retained. Metadata declares user-supplied provenance. An `author` or `reviewed_by` field carries no verified identity or approval.
+
+Filters are case-sensitive exact matches and all supplied fields must match. A missing field fails even for an empty requested value. Semantic, keyword, hybrid and example search apply the filter before ranking. Other search constraints still apply. JSON results include a `metadata` object when the entry has fields. Date-only search filters the durable events directly. Temporal neighbors keep their own selection rules. Use `nunc reindex` to prepare an older index or `nunc reindex --keyword-only` if using keyword mode without the model.
+
+Metadata-bearing writes save directly even while the FIFO server is running. Editing metadata in Markdown leaves the body and embeddings unchanged. Reindex or the full-scope watcher updates the indexed fields. Quote YAML strings that would otherwise parse as numbers, booleans, or null. Invalid, duplicate, or non-string custom fields stop reconciliation with an entry-specific error. Correct the header and retry.
+
+The CLI reads existing JSON front matter. Upgrade older clients before sharing entries that use the new block YAML format.
 
 ### Persistent search
 

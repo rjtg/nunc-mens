@@ -68,6 +68,8 @@ pub(crate) struct Provenance {
     pub entry_kind: Option<EntryKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub git: Option<Commit>,
+    #[serde(skip_serializing_if = "entries::UserMetadata::is_empty")]
+    pub metadata: entries::UserMetadata,
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub visibility: Option<Visibility>,
 }
@@ -617,6 +619,7 @@ fn source_document(path: &Path, text: String) -> Result<Document> {
             matched_chunk: None,
             entry_kind: None,
             git: None,
+            metadata: Default::default(),
             visibility: None,
         },
         text,
@@ -668,6 +671,7 @@ fn memory_document(entry: entries::Entry) -> Document {
             matched_chunk: None,
             entry_kind: Some(entry.metadata.kind),
             git: entry.metadata.commit,
+            metadata: entry.metadata.custom,
             visibility: None,
         },
         entry.body,

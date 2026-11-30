@@ -33,6 +33,8 @@ For repeated searches from the same checkout, run `nunc serve --search-socket` a
 
 Semantic search is the default. For exact terms such as error codes, paths and flags, try `nunc search --mode keyword SQLITE_BUSY`. Use `nunc reindex --keyword-only` to prepare a searchable keyword index without the model. `nunc search --mode hybrid` combines keyword and semantic ranks with the cached model.
 
+Run `nunc watch` in the foreground to keep registered sources and memories indexed as they change. Use `nunc watch --source docs/decisions` to limit updates to a path under a registered source. [Watcher reference](docs/CLI.md#watch-registered-sources)
+
 ```sh
 nunc serve --source docs --source src
 # In another shell in the same worktree:

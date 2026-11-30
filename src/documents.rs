@@ -3,7 +3,7 @@ use crate::entries::{self, Commit, EntryKind};
 use crate::fs::{bounded_read, private_dir};
 use crate::ledger::{Ledger, Visibility};
 use crate::repo::{Config, Repo, excluded, hash};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
 use rustix::fs::{Mode, OFlags, openat};
 use serde::{Deserialize, Serialize};
@@ -128,6 +128,7 @@ pub(crate) struct Snapshot {
     pub chunking: Settings,
     pub freshness: Option<String>,
     pub input_manifest: InputManifest,
+    pub affected_parents: Option<BTreeSet<String>>,
 }
 
 impl Snapshot {
@@ -156,27 +157,8 @@ impl Snapshot {
         };
         let mut sources = Sources::open(repo)?;
         for path in source_files(repo, &config.sources)? {
-            let state = if let Some(file) = sources.file(&path)? {
-                let meta = file.metadata()?;
-                let before = stamp(&meta);
-                let document = source_text(&file, &meta, &path)?
-                    .map(|text| source_document(&path, text))
-                    .transpose()?;
-                let revision = document.as_ref().map(|doc| doc.hash.clone());
-                documents.extend(document);
-                // A racing read still gets a content digest. It cannot seed the shortcut.
-                let stable = before == stamp(&file.metadata()?);
-                fingerprint.reliable &= stable;
-                SourceState {
-                    stamp: stable.then_some(before),
-                    revision,
-                }
-            } else {
-                SourceState {
-                    stamp: None,
-                    revision: None,
-                }
-            };
+            let (state, document) = read_source(&path, sources.file(&path)?)?;
+            documents.extend(document);
             fingerprint.record(&path, state.stamp.as_ref());
             input_manifest.files.insert(path, state);
         }
@@ -189,8 +171,115 @@ impl Snapshot {
             chunking: config.chunking,
             freshness: fingerprint.finish(),
             input_manifest,
+            affected_parents: None,
         })
     }
+
+    pub(crate) fn read_scoped(
+        repo: &Repo,
+        scope: &Path,
+        previous: Option<InputManifest>,
+    ) -> Result<Self> {
+        let config = scoped_config(repo, scope)?;
+        let basis = format!("{:x}", configuration_digest(&config)?.finalize());
+        let mut manifest = previous.unwrap_or_else(|| InputManifest {
+            basis: basis.clone(),
+            files: BTreeMap::new(),
+            journal: BTreeMap::new(),
+        });
+        ensure!(
+            manifest.basis == basis,
+            "index configuration changed; run nunc reindex"
+        );
+        let paths = source_files(repo, &[scope.to_path_buf()])?;
+        let mut affected = BTreeSet::new();
+        let mut documents = Vec::new();
+        for path in manifest
+            .files
+            .keys()
+            .filter(|p| p.starts_with(scope) && !paths.contains(*p))
+        {
+            affected.insert(source_id(path)?);
+        }
+        manifest
+            .files
+            .retain(|path, _| !path.starts_with(scope) || paths.contains(path));
+        let mut sources = Sources::open(repo)?;
+        for path in paths {
+            let file = sources.file(&path)?;
+            let observed = file
+                .as_ref()
+                .map(|file| file.metadata().map(|meta| stamp(&meta)))
+                .transpose()?;
+            let previous = manifest.files.get(&path);
+            if same_source_stamp(previous, &observed) {
+                continue;
+            }
+            let (state, document) = read_source(&path, file)?;
+            if state.revision.as_ref() != previous.and_then(|state| state.revision.as_ref()) {
+                affected.insert(source_id(&path)?);
+                documents.extend(document);
+            }
+            manifest.files.insert(path, state);
+        }
+        // A scoped refresh does not observe the entire repository. Its manifest
+        // preserves previous revisions for out-of-scope paths.
+        Ok(Self {
+            documents,
+            digest: manifest.projection_digest()?,
+            chunking: config.chunking,
+            freshness: None,
+            input_manifest: manifest,
+            affected_parents: Some(affected),
+        })
+    }
+}
+
+pub(crate) fn scoped_config(repo: &Repo, scope: &Path) -> Result<Config> {
+    let config = repo.config()?;
+    ensure!(
+        config.sources.iter().any(|root| scope.starts_with(root)),
+        "watch source is outside the registered sources: {}",
+        scope.display()
+    );
+    Ok(config)
+}
+
+fn same_source_stamp(previous: Option<&SourceState>, observed: &Option<SourceStamp>) -> bool {
+    previous.is_some_and(|state| match observed {
+        Some(stamp) => stamp.changed.1 != 0 && state.stamp.as_ref() == Some(stamp),
+        None => state.revision.is_none() && state.stamp.is_none(),
+    })
+}
+
+fn read_source(path: &Path, file: Option<File>) -> Result<(SourceState, Option<Document>)> {
+    let Some(file) = file else {
+        return Ok((
+            SourceState {
+                stamp: None,
+                revision: None,
+            },
+            None,
+        ));
+    };
+    let meta = file.metadata()?;
+    let before = stamp(&meta);
+    let document = source_text(&file, &meta, path)?
+        .map(|text| source_document(path, text))
+        .transpose()?;
+    let revision = document.as_ref().map(|doc| doc.hash.clone());
+    ensure!(
+        before == stamp(&file.metadata()?),
+        "source changed while reading {}; retry after the write finishes",
+        path.display()
+    );
+    Ok((
+        SourceState {
+            stamp: Some(before),
+            revision,
+        },
+        document,
+    ))
 }
 
 fn hash_documents(digest: &mut Sha256, documents: &[Document]) -> Result<()> {
@@ -264,6 +353,61 @@ pub(crate) struct InputManifest {
     basis: String,
     files: BTreeMap<PathBuf, SourceState>,
     journal: BTreeMap<PathBuf, JournalState>,
+}
+
+impl InputManifest {
+    pub(crate) fn projection_digest(&self) -> Result<String> {
+        Ok(format!("scope:{}", hash(&serde_json::to_vec(self)?)))
+    }
+
+    pub(crate) fn remove_memory(&mut self, id: uuid::Uuid) {
+        self.journal
+            .remove(Path::new(&format!(".nunc/entries/{id}.md")));
+    }
+
+    pub(crate) fn same_indexed_content(&self, other: &Self) -> bool {
+        fn sources(index: &InputManifest) -> impl Iterator<Item = (&PathBuf, &str)> {
+            index
+                .files
+                .iter()
+                .filter_map(|(path, state)| Some((path, state.revision.as_deref()?)))
+        }
+        fn journal(index: &InputManifest) -> impl Iterator<Item = (&PathBuf, &str)> {
+            index
+                .journal
+                .iter()
+                .filter_map(|(path, state)| Some((path, state.revision(state.indexed)?)))
+        }
+        self.basis == other.basis
+            && sources(self).eq(sources(other))
+            && journal(self).eq(journal(other))
+    }
+
+    pub(crate) fn scope_is_current(&self, repo: &Repo, scope: &Path) -> Result<bool> {
+        let config = scoped_config(repo, scope)?;
+        if self.basis != format!("{:x}", configuration_digest(&config)?.finalize()) {
+            return Ok(false);
+        }
+        let paths = source_files(repo, &[scope.to_path_buf()])?;
+        if self
+            .files
+            .keys()
+            .any(|p| p.starts_with(scope) && !paths.contains(p))
+        {
+            return Ok(false);
+        }
+        let mut sources = Sources::open(repo)?;
+        for path in paths {
+            let observed = sources
+                .file(&path)?
+                .map(|file| file.metadata().map(|meta| stamp(&meta)))
+                .transpose()?;
+            if !same_source_stamp(self.files.get(&path), &observed) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -464,7 +608,7 @@ fn source_document(path: &Path, text: String) -> Result<Document> {
     let name = path.to_str().context("source path must be UTF-8")?;
     Ok(Document::new(
         Provenance {
-            id: format!("source:{}", hash(name.as_bytes())),
+            id: source_id(path)?,
             kind: Kind::Source,
             path: name.to_owned(),
             timestamp: None,
@@ -478,6 +622,11 @@ fn source_document(path: &Path, text: String) -> Result<Document> {
         text,
         Kind::Source.is_markdown(path),
     ))
+}
+
+fn source_id(path: &Path) -> Result<String> {
+    let name = path.to_str().context("source path must be UTF-8")?;
+    Ok(format!("source:{}", hash(name.as_bytes())))
 }
 
 fn memory_paths(repo: &Repo, ledger: &Ledger) -> Result<BTreeSet<PathBuf>> {

@@ -247,3 +247,11 @@ The isolated development journal recorded why the watcher compares input stamps 
 The profiling comparator tested both release builds on the same 100,000-chunk fixture. Each build's standalone and resident JSON matched. Across five warm requests per build, the maximum index-read stage was 21.752 seconds before and 0.731 ms after the change. [Samples and method](BENCHMARK_SCALE.md#unchanged-watcher-lock-contention)
 
 Formatting, Clippy with and without profiling, 74 default Rust tests, and the opt-in E5 watcher test passed. The watcher tests cover source replacement and deletion, new entries, recovery of a restored tombstoned file, and restart. Cargo verified the files after Rust LSP diagnostics timed out.
+
+## Foreground source watcher
+
+In the isolated development journal, `nunc log` recorded why scoped refresh preserves out-of-scope revisions. `nunc reindex --keyword-only` indexed 18 chunks with zero embeddings, and `nunc search --mode keyword --limit 1 --ids WatchScope` returned the decision first.
+
+The real CLI test started `nunc watch --source docs/focus/` with redirected stdin in an isolated Git worktree. Keyword searches caught up after an offline rename, an atomic save, a five-file burst, and a branch switch. The sibling directory retained its earlier index rows throughout the scoped run. Forgetting an indexed memory while the scoped watcher ran preserved subsequent source updates. A default-scope run reconciled a new memory while archive, forget, and manual reindex ran through the normal CLI. Both watcher processes exited cleanly and left stdout empty.
+
+The scoped index test verified a new index bootstrap, zero new embeddings on an unchanged rename, and agreement between the complete content manifest and the projected index after an explicit forget. A default CLI test also verified diagnostics and clean shutdown with an absent model. Formatting, both Clippy configurations, 76 default Rust tests, and two opt-in E5 watcher tests passed. Cargo verified the files where Rust LSP timed out. [Watcher commands](CLI.md#watch-registered-sources)

@@ -429,6 +429,146 @@ fn no_fifo_reader_falls_back_and_runtime_symlinks_are_rejected() -> Result<()> {
 }
 
 #[test]
+fn foreground_watch_validates_scope_and_waits_for_a_missing_model() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fs::create_dir(fixture.repo.join("docs"))?;
+    fixture.run(&["init", "--source", "docs"])?;
+    for (path, expected) in [
+        ("docside", "outside the registered sources"),
+        ("docs/../elsewhere", "repository-relative path"),
+    ] {
+        let output = fixture.nunc(&["watch", "--source", path]).output()?;
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8(output.stderr)?.contains(expected));
+    }
+    let errors = fixture._dir.path().join("watch.stderr");
+    let mut watcher = Server(
+        fixture
+            .nunc(&["watch", "--source", "docs"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(fs::File::create(&errors)?)
+            .spawn()?,
+    );
+    eventually(|| Ok(fs::read_to_string(&errors)?.contains("indexing pending")))?;
+    assert!(fs::read_to_string(errors)?.contains("nunc models download"));
+    watcher.stop()?;
+    let mut stdout = Vec::new();
+    watcher
+        .0
+        .stdout
+        .take()
+        .context("missing watcher stdout")?
+        .read_to_end(&mut stdout)?;
+    assert!(stdout.is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the explicitly prepared ONNX model cache"]
+fn real_foreground_watch_reconciles_scopes_and_branch_switches() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    fixture.cache = real_model_cache()?;
+    let inside = fixture.repo.join("docs/focus");
+    let outside = fixture.repo.join("docs/focused");
+    fs::create_dir_all(&inside)?;
+    fs::create_dir(&outside)?;
+    fs::write(inside.join("before.md"), "BeforeMarker\n")?;
+    fs::write(outside.join("outside.md"), "OutsideOldMarker\n")?;
+    fixture.git(&["add", "docs"])?;
+    fixture.git(&["commit", "-m", "initial notes"])?;
+    fixture.git(&["branch", "original"])?;
+    fixture.git(&["switch", "-c", "changed"])?;
+    fixture.run(&["init", "--source", "docs"])?;
+    let victim = fixture.log_id("ScopedForgetMarker")?;
+    fixture.run(&["reindex"])?;
+
+    let stderr = fixture._dir.path().join("watch.stderr");
+    let stdout = fixture._dir.path().join("watch.stdout");
+    let start = |source: Option<&str>| -> Result<Server> {
+        let mut cmd = fixture.nunc(&["watch"]);
+        if let Some(source) = source {
+            cmd.args(["--source", source]);
+        }
+        Ok(Server(
+            cmd.stdin(Stdio::null())
+                .stdout(fs::File::create(&stdout)?)
+                .stderr(fs::File::create(&stderr)?)
+                .spawn()?,
+        ))
+    };
+    let sites = |term: &str| -> Result<Vec<String>> {
+        let data = fixture.json(&["search", "--mode", "keyword", "--json", term])?;
+        Ok(data["results"]
+            .as_array()
+            .context("missing search results")?
+            .iter()
+            .filter_map(|row| row["path"].as_str().map(str::to_owned))
+            .collect())
+    };
+
+    // Startup reconciliation catches changes made while no watcher was running.
+    fs::rename(inside.join("before.md"), inside.join("after.md"))?;
+    fs::write(outside.join("outside.md"), "OutsideNewMarker\n")?;
+    let mut scoped = start(Some("docs/focus/"))?;
+    eventually(|| Ok(sites("BeforeMarker")? == ["docs/focus/after.md"]))?;
+    assert_eq!(sites("OutsideOldMarker")?, ["docs/focused/outside.md"]);
+    assert!(sites("OutsideNewMarker")?.is_empty());
+    fixture.run(&["forget", &victim, "--yes"])?;
+    assert!(sites("ScopedForgetMarker")?.is_empty());
+
+    fs::write(inside.join("save.tmp"), "ReplacementMarker\n")?;
+    fs::rename(inside.join("save.tmp"), inside.join("after.md"))?;
+    for i in 0..5 {
+        fs::write(inside.join(format!("{i}.md")), "BurstMarker\n")?;
+    }
+    fixture.git(&["add", "docs"])?;
+    fixture.git(&["commit", "-m", "changed notes"])?;
+    eventually(|| {
+        Ok(sites("ReplacementMarker")? == ["docs/focus/after.md"]
+            && sites("BurstMarker")?.len() == 5)
+    })?;
+    assert!(sites("BeforeMarker")?.is_empty());
+    fixture.git(&["switch", "original"])?;
+    eventually(|| {
+        Ok(sites("BeforeMarker")? == ["docs/focus/before.md"]
+            && sites("BurstMarker")?.is_empty()
+            && sites("ReplacementMarker")?.is_empty())
+    })?;
+    scoped.stop()?;
+    assert!(fs::read(&stdout)?.is_empty());
+    assert!(fs::read_to_string(&stderr)?.contains("Watching registered source docs/focus"));
+
+    let mut all = start(None)?;
+    let kept = fixture.log_id("KeepMarker")?;
+    let hidden = fixture.log_id("HideMarker")?;
+    let forgotten = fixture.log_id("ForgetMarker")?;
+    let reindex = fixture.nunc(&["reindex"]).spawn()?;
+    fixture.run(&["archive", &hidden])?;
+    fixture.run(&["forget", &forgotten, "--yes"])?;
+    ensure!(
+        reindex.wait_with_output()?.status.success(),
+        "concurrent reindex failed"
+    );
+    eventually(|| Ok(sites("KeepMarker")? == [format!(".nunc/entries/{kept}.md")]))?;
+    assert!(sites("HideMarker")?.is_empty());
+    assert!(sites("ForgetMarker")?.is_empty());
+    let raw = fixture.json(&[
+        "search",
+        "--mode",
+        "keyword",
+        "--json",
+        "--raw",
+        "ForgetMarker",
+    ])?;
+    assert_eq!(raw["results"], serde_json::json!([]));
+    all.stop()?;
+    assert!(fs::read(&stdout)?.is_empty());
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires the explicitly prepared ONNX model cache"]
 fn real_watcher_reconciles_changes_deletions_and_restart() -> Result<()> {
     let mut fixture = Fixture::new()?;

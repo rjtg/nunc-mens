@@ -322,7 +322,11 @@ fn audit_rows(
             return Ok(());
         }
     };
-    if digest != snapshot.digest {
+    let unchanged = digest == snapshot.digest
+        || (digest.starts_with("scope:")
+            && super::input_manifest(conn, &digest)?
+                .is_some_and(|indexed| indexed.same_indexed_content(&snapshot.input_manifest)));
+    if !unchanged {
         report.issue("SNAPSHOT_MISMATCH", "warning", "durable snapshot changed");
         report.action = "rebuild_index";
     }

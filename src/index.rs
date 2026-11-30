@@ -131,11 +131,37 @@ impl<'a> Index<'a> {
     }
 
     pub(crate) fn refresh(&self, embedder: &mut impl Embedder, full: bool) -> Result<Refresh> {
-        self.refresh_mode(embedder, full, false)
+        self.refresh_mode(embedder, full, false, None)
     }
 
     pub(crate) fn refresh_keyword(&self, full: bool) -> Result<Refresh> {
-        self.refresh_mode(&mut KeywordLayout, full, true)
+        self.refresh_mode(&mut KeywordLayout, full, true, None)
+    }
+
+    pub(crate) fn refresh_scoped(
+        &self,
+        embedder: &mut impl Embedder,
+        scope: &Path,
+    ) -> Result<Refresh> {
+        self.refresh_mode(embedder, false, false, Some(scope))
+    }
+
+    pub(crate) fn scoped_watch_is_current(
+        &self,
+        model: Model,
+        scope: &Path,
+        cache: &mut ReadCache,
+    ) -> Result<bool> {
+        let _guard = Guard::acquire(self.repo, false)?;
+        let Some(reader) = self.read_mode(model, true, true, cache)? else {
+            return Ok(false);
+        };
+        let manifest = reader.input_manifest()?;
+        drop(reader);
+        match manifest {
+            Some(manifest) => manifest.scope_is_current(self.repo, scope),
+            None => Ok(false),
+        }
     }
 
     pub(crate) fn watch_is_current(&self, model: Model, cache: &mut ReadCache) -> Result<bool> {
@@ -163,6 +189,7 @@ impl<'a> Index<'a> {
         embedder: &mut impl Embedder,
         full: bool,
         keyword_only: bool,
+        scope: Option<&Path>,
     ) -> Result<Refresh> {
         let guard = Guard::acquire(self.repo, true)?;
         guard.cleanup_files()?;
@@ -171,20 +198,40 @@ impl<'a> Index<'a> {
         lock.lock().context("lock index for refresh")?;
         let path = self.path();
         let existing = existing_private_file(&path)?;
-        let snapshot = Snapshot::read(self.repo)?;
         let model = embedder.model();
-        let update = || -> Result<Refresh> {
+        let mut update = || -> Result<Refresh> {
             if full || !existing {
+                let snapshot = match scope {
+                    Some(scope) => Snapshot::read_scoped(self.repo, scope, None)?,
+                    None => Snapshot::read(self.repo)?,
+                };
                 self.rebuild(&path, snapshot, embedder, existing, keyword_only)
             } else {
                 let mut connection = open(&path, false)?;
                 let version: u32 =
                     connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
                 if version == 1 {
+                    ensure!(
+                        scope.is_none(),
+                        "run nunc reindex before watching a source in a legacy index"
+                    );
                     drop(connection);
+                    let snapshot = Snapshot::read(self.repo)?;
                     return self.rebuild(&path, snapshot, embedder, existing, keyword_only);
                 }
                 let digest = check(&connection, self.repo, model)?;
+                let snapshot = match scope {
+                    Some(scope) => {
+                        ensure!(
+                            semantic_ready(&connection)?,
+                            "run nunc reindex before watching a source in an index with pending embeddings"
+                        );
+                        let manifest = input_manifest(&connection, &digest)?
+                            .context("run nunc reindex to populate the source manifest")?;
+                        Snapshot::read_scoped(self.repo, scope, Some(manifest))?
+                    }
+                    None => Snapshot::read(self.repo)?,
+                };
                 if digest == snapshot.digest && (keyword_only || semantic_ready(&connection)?) {
                     let tx = connection.transaction()?;
                     ensure_keyword_schema(&tx)?;
@@ -264,17 +311,37 @@ impl<'a> Index<'a> {
         );
         let tx = conn.transaction()?;
         let mut erased = 0;
+        let mut purged = Vec::new();
         for id in ids {
-            let id = id.to_string();
+            let key = id.to_string();
             if version == 1 {
-                erased += tx.execute("DELETE FROM documents WHERE id=?1", [&id])?;
+                erased += tx.execute("DELETE FROM documents WHERE id=?1", [&key])?;
             } else {
-                erased += tx.execute("DELETE FROM documents WHERE parent_id=?1", [&id])?;
-                erased += tx.execute("DELETE FROM parents WHERE id=?1", [&id])?;
+                let removed = tx.execute("DELETE FROM documents WHERE parent_id=?1", [&key])?
+                    + tx.execute("DELETE FROM parents WHERE id=?1", [&key])?;
+                erased += removed;
+                if removed != 0 {
+                    purged.push(id);
+                }
             }
         }
         if erased != 0 {
-            tx.execute("UPDATE metadata SET digest=''", [])?;
+            let mut digest = String::new();
+            if version == VERSION {
+                let previous: String =
+                    tx.query_row("SELECT digest FROM metadata WHERE singleton=1", [], |row| {
+                        row.get(0)
+                    })?;
+                // A damaged disposable manifest must not prevent erasing rows.
+                if let Ok(Some(mut manifest)) = input_manifest(&tx, &previous) {
+                    for id in purged {
+                        manifest.remove_memory(id);
+                    }
+                    digest = manifest.projection_digest()?;
+                    write_input_manifest(&tx, &digest, None, &manifest)?;
+                }
+            }
+            tx.execute("UPDATE metadata SET digest=?1", [&digest])?;
         }
         tx.commit()?;
         Ok(())
@@ -367,12 +434,26 @@ fn store_search_metadata(tx: &Transaction<'_>, snapshot: &Snapshot) -> Result<()
         DROP TABLE IF EXISTS snapshot_freshness;
         DROP TABLE IF EXISTS snapshot_source_manifest;",
     )?;
+    write_input_manifest(
+        tx,
+        &snapshot.digest,
+        snapshot.freshness.as_deref(),
+        &snapshot.input_manifest,
+    )
+}
+
+fn write_input_manifest(
+    tx: &Transaction<'_>,
+    digest: &str,
+    stamps: Option<&str>,
+    manifest: &InputManifest,
+) -> Result<()> {
     tx.execute(
         "INSERT INTO snapshot_inputs VALUES (1, ?1, ?2, ?3)
          ON CONFLICT(singleton) DO UPDATE SET digest=excluded.digest, stamps=excluded.stamps,
                                             manifest=excluded.manifest
          WHERE digest != excluded.digest OR stamps IS NOT excluded.stamps OR manifest != excluded.manifest",
-        params![snapshot.digest, snapshot.freshness, serde_json::to_string(&snapshot.input_manifest)?],
+        params![digest, stamps, serde_json::to_string(manifest)?],
     )?;
     Ok(())
 }
@@ -480,6 +561,30 @@ fn check(conn: &Connection, repo: &Repo, model: Model) -> Result<String> {
     Ok(digest)
 }
 
+fn input_manifest(conn: &Connection, digest: &str) -> Result<Option<InputManifest>> {
+    if !has_input_metadata(conn)? {
+        return Ok(None);
+    }
+    let manifest: Option<String> = conn
+        .query_row(
+            "SELECT manifest FROM snapshot_inputs WHERE singleton=1 AND digest=?1",
+            [digest],
+            |row| row.get(0),
+        )
+        .optional()?;
+    manifest
+        .map(|data| serde_json::from_str(&data).context("decode input manifest"))
+        .transpose()
+}
+
+fn has_input_metadata(conn: &Connection) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='snapshot_inputs')",
+        [],
+        |row| row.get(0),
+    )?)
+}
+
 fn update_rows(
     conn: &mut Connection,
     snapshot: Snapshot,
@@ -577,14 +682,27 @@ fn update_rows(
         }
         report.embedded += store_batch(&transaction, embedder, parent, &changed)?;
     }
-    report.deleted = transaction.execute(
-        "DELETE FROM documents WHERE id NOT IN (SELECT id FROM seen)",
-        [],
-    )?;
-    transaction.execute(
-        "DELETE FROM parents WHERE id NOT IN (SELECT id FROM seen_parents)",
-        [],
-    )?;
+    if let Some(affected) = &snapshot.affected_parents {
+        let mut chunks = transaction.prepare_cached(
+            "DELETE FROM documents WHERE parent_id=?1 AND id NOT IN (SELECT id FROM seen)",
+        )?;
+        let mut parents = transaction.prepare_cached(
+            "DELETE FROM parents WHERE id=?1 AND id NOT IN (SELECT id FROM seen_parents)",
+        )?;
+        for id in affected {
+            report.deleted += chunks.execute([id])?;
+            parents.execute([id])?;
+        }
+    } else {
+        report.deleted = transaction.execute(
+            "DELETE FROM documents WHERE id NOT IN (SELECT id FROM seen)",
+            [],
+        )?;
+        transaction.execute(
+            "DELETE FROM parents WHERE id NOT IN (SELECT id FROM seen_parents)",
+            [],
+        )?;
+    }
     transaction.execute(
         "UPDATE retrieval_state SET semantic_ready=?1 WHERE singleton=1",
         [complete],
@@ -681,16 +799,8 @@ fn store_batch(
 }
 
 impl Reader {
-    fn has_input_metadata(&self) -> Result<bool> {
-        Ok(self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='snapshot_inputs')",
-            [],
-            |row| row.get(0),
-        )?)
-    }
-
     pub(crate) fn freshness(&self) -> Result<Option<String>> {
-        if self.has_input_metadata()? {
+        if has_input_metadata(&self.conn)? {
             return Ok(self
                 .conn
                 .query_row(
@@ -705,20 +815,7 @@ impl Reader {
     }
 
     pub(crate) fn input_manifest(&self) -> Result<Option<InputManifest>> {
-        if !self.has_input_metadata()? {
-            return Ok(None);
-        }
-        let manifest: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT manifest FROM snapshot_inputs WHERE singleton=1 AND digest=?1",
-                [&self.digest],
-                |row| row.get(0),
-            )
-            .optional()?;
-        manifest
-            .map(|data| serde_json::from_str(&data).context("decode input manifest"))
-            .transpose()
+        input_manifest(&self.conn, &self.digest)
     }
 
     pub(crate) fn chunk<T>(
@@ -1076,6 +1173,85 @@ mod tests {
         assert!(!index.watch_is_current(MODEL, &mut cache)?);
         index.refresh(&mut model, false)?;
         assert!(!receipt.path.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn scoped_refresh_is_incremental_and_leaves_other_inputs_untouched() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("repo");
+        fs::create_dir_all(root.join("docs/sub"))?;
+        fs::create_dir(root.join("docs/submarine"))?;
+        let repo = Repo::new(&root)?;
+        let scope = Path::new("docs/sub");
+        let note = root.join(scope).join("a.md");
+        let sibling = root.join("docs/submarine/b.md");
+        fs::write(&note, "scoped source")?;
+        fs::write(&sibling, "sibling source")?;
+        repo.configure(&["docs".into(), "docs/sub".into()], true)?;
+        let index = Index {
+            repo: &repo,
+            dir: temp.path().join("state"),
+        };
+        let mut model = Mock::default();
+        let mut cache = ReadCache::default();
+        let rows = || -> Result<Vec<(String, String)>> {
+            let conn = open(&index.path(), true)?;
+            let mut stmt = conn.prepare("SELECT path, text FROM documents ORDER BY path")?;
+            Ok(stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?)
+        };
+        assert_eq!(index.refresh_scoped(&mut model, scope)?.embedded, 1);
+        assert_eq!(rows()?, [("docs/sub/a.md".into(), "scoped source".into())]);
+        assert!(index.scoped_watch_is_current(MODEL, scope, &mut cache)?);
+        index.refresh(&mut model, false)?;
+
+        let memory = entries::persist(&repo, "new memory", ContextFields::default())?;
+        fs::write(&sibling, "out-of-scope change")?;
+        assert!(index.scoped_watch_is_current(MODEL, scope, &mut cache)?);
+        fs::rename(note, root.join(scope).join("renamed.md"))?;
+        assert!(!index.scoped_watch_is_current(MODEL, scope, &mut cache)?);
+        let report = index.refresh_scoped(&mut model, scope)?;
+        assert_eq!((report.embedded, report.deleted), (0, 1));
+        assert_eq!(
+            rows()?,
+            [
+                ("docs/sub/renamed.md".into(), "scoped source".into()),
+                ("docs/submarine/b.md".into(), "sibling source".into())
+            ],
+        );
+        assert!(index.scoped_watch_is_current(MODEL, scope, &mut cache)?);
+        let guard = Guard::acquire(&repo, false)?;
+        let reader = index.read(MODEL)?.context("missing index")?;
+        assert!(!crate::documents::snapshot_is_current(
+            &repo,
+            &guard.ledger,
+            &reader.digest,
+            None,
+            || reader.input_manifest(),
+        )?);
+        drop(reader);
+        drop(guard);
+        index.refresh(&mut model, false)?;
+        assert!(
+            rows()?
+                .iter()
+                .any(|(path, _)| path.ends_with(&format!("{}.md", memory.id)))
+        );
+        let mut guard = Guard::acquire(&repo, true)?;
+        let plan = guard.ledger.forget_plan(&repo, &[memory.id])?;
+        guard.forget(&plan)?;
+        index.purge(guard.forgotten_ids())?;
+        drop(guard);
+        fs::write(root.join(scope).join("renamed.md"), "after forget")?;
+        assert_eq!(index.refresh_scoped(&mut model, scope)?.embedded, 1);
+        let reader = index.read(MODEL)?.context("missing index")?;
+        let manifest = reader
+            .input_manifest()?
+            .context("missing scoped manifest")?;
+        assert!(manifest.same_indexed_content(&Snapshot::read(&repo)?.input_manifest));
+        assert!(rows()?.iter().all(|(path, _)| !path.starts_with(".nunc")));
         Ok(())
     }
 

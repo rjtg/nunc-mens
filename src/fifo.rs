@@ -5,10 +5,6 @@ use crate::repo::Repo;
 use crate::watch;
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
-use signal_hook::{
-    consts::signal::{SIGINT, SIGTERM},
-    flag,
-};
 use std::ffi::CString;
 use std::fs::{self, File, Metadata, TryLockError};
 use std::io::{self, Read, Write};
@@ -166,7 +162,7 @@ pub(crate) fn serve_with_search(
     repo.configure(sources, false)?;
     repo.config()?;
     let stop = Arc::new(AtomicBool::new(false));
-    let _signals = Signals::new(&stop)?;
+    let _signals = watch::Signals::new(&stop)?;
     let endpoint = search_socket
         .then(|| crate::search_socket::Endpoint::bind(repo))
         .transpose()?;
@@ -215,28 +211,6 @@ pub(crate) fn serve_with_search(
             capture()
         }
     })
-}
-
-struct Signals(Vec<signal_hook::SigId>);
-
-impl Signals {
-    fn new(stop: &Arc<AtomicBool>) -> Result<Self> {
-        let mut signals = Self(Vec::new());
-        for signal in [SIGINT, SIGTERM] {
-            signals.0.push(
-                flag::register(signal, Arc::clone(stop)).context("register shutdown signal")?,
-            );
-        }
-        Ok(signals)
-    }
-}
-
-impl Drop for Signals {
-    fn drop(&mut self) {
-        for id in &self.0 {
-            signal_hook::low_level::unregister(*id);
-        }
-    }
 }
 
 fn read_frames(

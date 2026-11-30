@@ -8,6 +8,7 @@
 | `nunc TEXT...` | Shorthand for `log` when the first argument is ordinary text and does not name a command. |
 | `nunc write TEXT...` or `nunc write --stdin` | Queues capture via a live FIFO or saves directly when the server is unavailable. |
 | `nunc serve [--boundary TOKEN] [--search-socket] [--source PATH]...` | Runs the foreground FIFO and refreshes the index from local files. |
+| `nunc watch [--source PATH]` | Reconciles local sources in the foreground with status on stderr. |
 | `nunc duplicates [ID] [--threshold N] [--limit N] [--exact] [--raw] [--json\|--forget-ids]` | Reviews duplicate groups or emits verified cleanup candidates. |
 | `nunc short [--max-tokens N] [--json\|--ids]` | Lists short active memories for manual review. |
 | `nunc diff OLD NEW` | Compares the original Markdown bodies of two selected memories. |
@@ -41,7 +42,22 @@ sources = ["docs", "src", "AGENTS.md"]
 | `NUNC_STATE_DIR` | `$XDG_STATE_HOME/nunc-mens` or `~/.local/state/nunc-mens` |
 | `NUNC_MODEL_CACHE_DIR` | `$XDG_CACHE_HOME/nunc-mens/models` or `~/.cache/nunc-mens/models` |
 
-Use absolute overrides outside the worktree. The index is `<state>/<repo-id>/index.sqlite3`. A clone, linked worktree, or moved worktree uses its own index. The model cache is shared across worktrees using the same cache root. Only the download command fetches model artifacts. A missing model leaves capture and keyword retrieval usable. After model setup, run `nunc reindex` or start the watcher with `nunc serve` to prepare semantic retrieval.
+Use absolute overrides outside the worktree. The index is `<state>/<repo-id>/index.sqlite3`. A clone, linked worktree, or moved worktree uses its own index. The model cache is shared across worktrees using the same cache root. Only the download command fetches model artifacts. A missing model leaves capture and keyword retrieval usable. After model setup, run `nunc reindex`, `nunc watch`, or `nunc serve` to prepare semantic retrieval.
+
+## Watch registered sources
+
+```sh
+nunc init --source docs --source src
+nunc watch
+# Or watch one registered path or a path within a registered directory
+nunc watch --source docs/decisions
+```
+
+The foreground process performs an initial reconciliation and then checks local inputs every two seconds after each pass. It works with stdin redirected and reports status on stderr. Ctrl-C and SIGTERM request shutdown after the current pass. The watcher uses the cached embedding model and retries temporary failures on later passes. Use `nunc reindex` for an immediate reconciliation or to prepare an older or keyword-only index for scoped watching.
+
+The default watcher reconciles registered sources and the local journal. `--source` scopes changes and deletions to the selected repository-relative file or directory and leaves other rows as they were. It accepts a registered path that is temporarily absent, such as a directory removed by a branch switch. A scoped watcher can initialize a partial index. Search may report stale inputs elsewhere until a full-scope reindex or watcher catches up. `watch` retains the source registration.
+
+Edits between checks are coalesced and changes become visible after a successful pass. Atomic editor saves, renames, and branch switches are discovered from the current filesystem and Git state. A file modified during a read is retried on a later pass. A move out of a watched tree removes the old result from that scope. Use a successful manual `nunc reindex` to guarantee reconciliation before a subsequent search.
 
 ## Search output
 

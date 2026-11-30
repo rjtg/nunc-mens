@@ -45,6 +45,12 @@ enum Action {
         #[arg(long)]
         repo: Option<String>,
     },
+    /// Keep the local index current in the foreground.
+    Watch {
+        /// Watch only this registered source or a path beneath it.
+        #[arg(long)]
+        source: Option<PathBuf>,
+    },
     /// Serve the repository FIFO in the foreground.
     Serve {
         #[arg(long)]
@@ -444,6 +450,7 @@ fn execute(action: Action, argv: &[OsString]) -> Result<ExitCode> {
                 },
             )?);
         }
+        Action::Watch { source } => crate::watch::foreground(&repo, source.as_deref())?,
         Action::Serve {
             boundary,
             source,

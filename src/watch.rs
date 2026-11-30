@@ -1,12 +1,65 @@
 use crate::index::{Index, ReadCache, Refresh};
 use crate::model::{MODEL, SharedModel};
-use crate::repo::Repo;
+use crate::repo::{Repo, source_path};
 use anyhow::{Context, Result, anyhow};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use signal_hook::{
+    consts::signal::{SIGINT, SIGTERM},
+    flag,
+};
+use std::path::Path;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, RecvTimeoutError},
+};
 use std::thread;
 use std::time::Duration;
 
 const INTERVAL: Duration = Duration::from_secs(2);
+
+pub(crate) struct Signals(Vec<signal_hook::SigId>);
+
+impl Signals {
+    pub(crate) fn new(stop: &Arc<AtomicBool>) -> Result<Self> {
+        let mut signals = Self(Vec::new());
+        for signal in [SIGINT, SIGTERM] {
+            signals.0.push(
+                flag::register(signal, Arc::clone(stop)).context("register shutdown signal")?,
+            );
+        }
+        Ok(signals)
+    }
+}
+
+impl Drop for Signals {
+    fn drop(&mut self) {
+        for id in &self.0 {
+            signal_hook::low_level::unregister(*id);
+        }
+    }
+}
+
+pub(crate) fn foreground(repo: &Repo, source: Option<&Path>) -> Result<()> {
+    let scope = source.map(source_path).transpose()?;
+    if let Some(path) = &scope {
+        crate::documents::scoped_config(repo, path)?;
+    } else {
+        repo.config()?;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let _signals = Signals::new(&stop)?;
+    match &scope {
+        Some(path) => eprintln!("Watching registered source {}", path.display()),
+        None => eprintln!("Watching registered sources and memories"),
+    }
+    watch(repo, &SharedModel::default(), scope.as_deref(), || {
+        if !stop.load(Ordering::Relaxed) {
+            thread::sleep(INTERVAL);
+        }
+        !stop.load(Ordering::Relaxed)
+    });
+    Ok(())
+}
 
 pub(crate) fn during_capture(
     repo: &Repo,
@@ -17,7 +70,11 @@ pub(crate) fn during_capture(
         let (stop, receiver) = mpsc::channel::<()>();
         let worker = thread::Builder::new()
             .name("nunc-index".into())
-            .spawn_scoped(scope, move || watch(repo, model, receiver))
+            .spawn_scoped(scope, move || {
+                watch(repo, model, None, || {
+                    receiver.recv_timeout(INTERVAL) == Err(RecvTimeoutError::Timeout)
+                })
+            })
             .context("start index watcher")?;
 
         let captured = capture();
@@ -29,17 +86,17 @@ pub(crate) fn during_capture(
     })
 }
 
-fn watch(repo: &Repo, model: &SharedModel, stop: Receiver<()>) {
+fn watch(repo: &Repo, model: &SharedModel, scope: Option<&Path>, mut wait: impl FnMut() -> bool) {
     let mut last_error = None;
     let mut cache = ReadCache::default();
     loop {
-        match refresh_if_needed(repo, model, &mut cache) {
+        match refresh_if_needed(repo, model, &mut cache, scope) {
             Ok(Some(Refresh {
                 documents,
                 embedded,
                 deleted,
             })) => {
-                if embedded + deleted > 0 || last_error.is_some() {
+                if documents + deleted > 0 || last_error.is_some() {
                     eprintln!(
                         "Indexed {documents} chunks ({embedded} embedded, {deleted} deleted)"
                     );
@@ -57,7 +114,7 @@ fn watch(repo: &Repo, model: &SharedModel, stop: Receiver<()>) {
                 }
             }
         }
-        if stop.recv_timeout(INTERVAL) != Err(RecvTimeoutError::Timeout) {
+        if !wait() {
             break;
         }
     }
@@ -67,14 +124,22 @@ fn refresh_if_needed(
     repo: &Repo,
     model: &SharedModel,
     cache: &mut ReadCache,
+    scope: Option<&Path>,
 ) -> Result<Option<Refresh>> {
     let index = Index::for_repo(repo)?;
     // Missing and legacy indexes use the usual reconciliation path, as do probe
     // errors. Refresh retains responsibility for migrations and diagnostics.
-    if index.watch_is_current(MODEL, cache).unwrap_or(false) {
+    let current = match scope {
+        Some(scope) => index.scoped_watch_is_current(MODEL, scope, cache),
+        None => index.watch_is_current(MODEL, cache),
+    };
+    if current.unwrap_or(false) {
         return Ok(None);
     }
     model
-        .with(repo, |model| index.refresh(model, false))
+        .with(repo, |model| match scope {
+            Some(scope) => index.refresh_scoped(model, scope),
+            None => index.refresh(model, false),
+        })
         .map(Some)
 }

@@ -275,3 +275,13 @@ Parser tests verified split reads, legacy Markdown, LF and CRLF, empty metadata,
 A two-repository trial ran the current executable from the application checkout with `NUNC_REPO_ROOT` set to the memory checkout. Two tagged writings and a Git ingest created three entries in the memory checkout. The application checkout remained free of `.nunc`. After `nunc reindex --keyword-only`, a keyword query returned both tagged notes and returned one with `--filter project=app`. `nunc git ingest HEAD` captured the memory checkout's SHA, which differed from the application's SHA.
 
 The isolated development journal captured the design decision to keep the store's existing index identity and require an explicit working project ID. `nunc reindex --keyword-only` indexed 20 chunks with zero new embeddings. `nunc search --mode keyword --limit 1 --ids TwoRootDecision` returned the design note first. [Design proposal](ADR_SEPARATE_MEMORY_ROOT.md)
+
+## Reindex terminal progress
+
+An isolated checkout ran `nunc reindex --full` with the prepared E5 cache and stderr attached to a pseudo-terminal. The display redrew 197 times in 29.5 seconds and showed the embedding phase. The terminal summary reported 38 newly embedded chunks and zero reused, unchanged, skipped, deleted, or failed chunks. Stdout remained `Indexed 38 chunks (38 embedded, 0 deleted)`.
+
+A second trial held the memory lock during `nunc reindex --full --keyword-only`. After two visible redraws, the test sent SIGINT and released the lock. The CLI cleared the indicator, reported interruption and left the previous keyword result searchable. The pending note had not entered the published index.
+
+In the isolated development journal, `nunc log` captured the stderr and cancellation design. `nunc reindex --keyword-only --no-progress` indexed 21 chunks, and keyword search for `ProgressDecision` recovered the note first.
+
+Formatting, both Clippy configurations and 86 default Rust tests passed. CLI tests covered terminal completion and a model-loading failure, empty and unchanged indexes, redirected stderr, `CI`, and `--no-progress`. The existing transactional tests exercised partial indexing failure and rollback. Cargo verified the source files where Rust LSP timed out. [CLI reference](CLI.md#reindex-progress)

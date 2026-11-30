@@ -17,7 +17,7 @@
 | `nunc archive ID... [--dry-run] [--json]` | Hides selected memories and keeps their Markdown. |
 | `nunc unarchive ID... [--dry-run] [--json]` | Restores manually archived memories. |
 | `nunc forget ID... [--dry-run\|--yes] [--json]` | Deletes only the specified entries after warning about dependencies. |
-| `nunc reindex [--full] [--keyword-only] [--source PATH]...` | Reconciles changes or publishes a separately staged full rebuild. |
+| `nunc reindex [--full] [--keyword-only] [--no-progress] [--source PATH]...` | Reconciles changes or publishes a separately staged full rebuild. |
 | `nunc search [QUERY...\|--similar-to ID_OR_FILE] [--filter KEY=VALUE]... [--server] [--mode semantic\|keyword\|hybrid] [--yesterday\|--date DATE\|--since DURATION\|--from START --to END] [--limit N] [--max-tokens N] [--json\|--ids\|--format markdown] [--type memory\|source] [--source PATH]... [--source-file FILE]...` | Searches by text or example, or lists original events for a time filter. |
 | `nunc timeline [--yesterday\|--date DATE\|--since DURATION\|--from START --to END] [--group-by day\|topic] [--entry-kind KIND] [--around ID --window DURATION] [--json\|--ids] [--raw]` | Lists recorded activity or finds neighboring records around a known ID. |
 | `nunc topics [--yesterday\|--since DURATION\|--around ID --window DURATION] [--threshold N] [--json\|--ids] [--raw]` | Groups recorded activity using existing indexed embeddings. |
@@ -58,6 +58,12 @@ The foreground process performs an initial reconciliation and then checks local 
 The default watcher reconciles registered sources and the local journal. `--source` scopes changes and deletions to the selected repository-relative file or directory and leaves other rows as they were. It accepts a registered path that is temporarily absent, such as a directory removed by a branch switch. A scoped watcher can initialize a partial index. Search may report stale inputs elsewhere until a full-scope reindex or watcher catches up. `watch` retains the source registration.
 
 Edits between checks are coalesced and changes become visible after a successful pass. Atomic editor saves, renames, and branch switches are discovered from the current filesystem and Git state. A file modified during a read is retried on a later pass. A move out of a watched tree removes the old result from that scope. Use a successful manual `nunc reindex` to guarantee reconciliation before a subsequent search.
+
+## Reindex progress
+
+`nunc reindex` shows progress when stderr is a terminal. It reports discovery, reading, chunking, embedding and SQLite finalization. It shows phase counts when the total is known and elapsed time during long operations. The final display distinguishes new embeddings, reused vectors, unchanged chunks from a no-op refresh, and vectors skipped in a keyword-only pass.
+
+Use `--no-progress` to suppress terminal output. Redirecting stderr or setting `CI` also suppresses the display. The existing stdout completion line stays available to scripts. In interactive mode, Ctrl-C cancels at the next indexing checkpoint and clears the progress line. In-flight model or filesystem operations may finish before that checkpoint.
 
 ## Search output
 

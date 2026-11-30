@@ -15,6 +15,7 @@ mod ledger;
 mod model;
 mod profile;
 mod protocol;
+mod reindex_progress;
 pub mod repo;
 mod search;
 mod search_socket;

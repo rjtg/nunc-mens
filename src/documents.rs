@@ -2,6 +2,7 @@ use crate::chunk::{Chunk, Settings};
 use crate::entries::{self, Commit, EntryKind};
 use crate::fs::{bounded_read, private_dir};
 use crate::ledger::{Ledger, Visibility};
+use crate::reindex_progress::{self, Phase, Progress};
 use crate::repo::{Config, Repo, excluded, hash};
 use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
@@ -135,12 +136,20 @@ pub(crate) struct Snapshot {
 
 impl Snapshot {
     pub(crate) fn read(repo: &Repo) -> Result<Self> {
+        Self::read_with_progress(repo, None)
+    }
+
+    pub(crate) fn read_with_progress(repo: &Repo, progress: Option<&Progress>) -> Result<Self> {
+        reindex_progress::step(progress, Phase::Discovering)?;
         let config = repo.config()?;
         let ledger = Ledger::read(repo)?;
         let mut documents = Vec::new();
         let mut fingerprint = Freshness::new(&config, &ledger)?;
         let mut journal = BTreeMap::new();
-        for path in memory_paths(repo, &ledger)? {
+        let memories = memory_paths(repo, &ledger)?;
+        let total = memories.len();
+        for (done, path) in memories.into_iter().enumerate() {
+            reindex_progress::step(progress, Phase::Reading("memories", done, total))?;
             let full_path = repo.root.join(&path);
             let file = entries::open(&full_path)?;
             let before = stamp(&file.metadata()?);
@@ -157,8 +166,12 @@ impl Snapshot {
             files: BTreeMap::new(),
             journal,
         };
+        reindex_progress::step(progress, Phase::Discovering)?;
         let mut sources = Sources::open(repo)?;
-        for path in source_files(repo, &config.sources)? {
+        let paths = source_files(repo, &config.sources)?;
+        let total = paths.len();
+        for (done, path) in paths.into_iter().enumerate() {
+            reindex_progress::step(progress, Phase::Reading("sources", done, total))?;
             let (state, document) = read_source(&path, sources.file(&path)?)?;
             documents.extend(document);
             fingerprint.record(&path, state.stamp.as_ref());

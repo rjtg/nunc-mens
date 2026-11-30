@@ -183,6 +183,96 @@ fn body(entry: &str) -> Result<&str> {
 }
 
 #[test]
+fn reindex_keeps_redirected_stderr_and_stdout_compatible() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let empty = fixture.run(&["reindex", "--keyword-only"])?;
+    assert!(empty.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(empty.stdout)?,
+        "Indexed 0 chunks (0 embedded, 0 deleted)\n"
+    );
+    fixture.log_id("unchanged progress fixture")?;
+    fixture.run(&["reindex", "--keyword-only"])?;
+    let unchanged = fixture.run(&["reindex", "--keyword-only", "--no-progress"])?;
+    assert!(unchanged.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(unchanged.stdout)?,
+        "Indexed 1 chunks (0 embedded, 0 deleted)\n"
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn reindex_redraws_only_on_a_tty_and_leaves_diagnostics_readable() -> Result<()> {
+    use std::os::fd::FromRawFd;
+
+    let fixture = Fixture::new()?;
+    fixture.log_id("interactive progress fixture")?;
+    let terminal_run = |args: &[&str], ci: bool| -> Result<(Output, String)> {
+        let (mut master, mut slave) = (-1, -1);
+        // Both descriptors are freshly opened and owned by this test.
+        ensure!(
+            unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )
+            } == 0,
+            "open test terminal: {}",
+            std::io::Error::last_os_error()
+        );
+        let mut master = unsafe { fs::File::from_raw_fd(master) };
+        let slave = unsafe { fs::File::from_raw_fd(slave) };
+        let mut command = fixture.nunc(args);
+        if ci {
+            command.env("CI", "1");
+        } else {
+            command.env_remove("CI");
+        }
+        let output = command.stderr(slave).output()?;
+        drop(command);
+        let mut stderr = Vec::new();
+        match master.read_to_end(&mut stderr) {
+            Ok(_) => (),
+            Err(error) if error.raw_os_error() == Some(libc::EIO) => (),
+            Err(error) => return Err(error.into()),
+        }
+        Ok((output, String::from_utf8(stderr)?))
+    };
+    let (initial, display) = terminal_run(&["reindex", "--keyword-only"], false)?;
+    assert!(initial.status.success());
+    assert!(display.contains("\x1b[2K"));
+    assert!(display.contains("1 skipped"));
+    assert!(display.ends_with("\r\n"));
+    assert_eq!(
+        String::from_utf8(initial.stdout)?,
+        "Indexed 1 chunks (0 embedded, 0 deleted)\n"
+    );
+    let (repeat, display) = terminal_run(&["reindex", "--keyword-only"], false)?;
+    assert!(repeat.status.success());
+    assert!(display.contains("1 unchanged"));
+    for (args, ci) in [
+        (&["reindex", "--keyword-only", "--no-progress"][..], false),
+        (&["reindex", "--keyword-only"][..], true),
+    ] {
+        let (run, display) = terminal_run(args, ci)?;
+        assert!(run.status.success());
+        assert!(display.is_empty());
+    }
+    let (failed, display) = terminal_run(&["reindex", "--full"], false)?;
+    assert!(!failed.status.success());
+    assert!(failed.stdout.is_empty());
+    assert!(display.contains("Reindex stopped after"));
+    assert!(display.contains("nunc models download"));
+    assert!(display.ends_with("\r\n"));
+    Ok(())
+}
+
+#[test]
 fn captures_from_nested_paths_without_a_server() -> Result<()> {
     let fixture = Fixture::new()?;
     fixture.run(&["init"])?;

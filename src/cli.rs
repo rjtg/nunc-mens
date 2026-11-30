@@ -113,6 +113,9 @@ enum Action {
         /// Refresh keyword search using structural layout and cached vectors only.
         #[arg(long)]
         keyword_only: bool,
+        /// Suppress the interactive stderr progress display.
+        #[arg(long)]
+        no_progress: bool,
     },
     /// Search by semantic similarity or list recorded activities by date.
     Search(SearchArgs),
@@ -521,14 +524,17 @@ fn execute(action: Action, argv: &[OsString]) -> Result<ExitCode> {
             full,
             source,
             keyword_only,
+            no_progress,
         } => {
-            repo.configure(&source, false)?;
-            let index = Index::for_repo(&repo)?;
-            let report = if keyword_only {
-                index.refresh_keyword(full)?
-            } else {
-                index.refresh(&mut LocalModel::load(&repo)?, full)?
-            };
+            let report = crate::reindex_progress::run(no_progress, |progress| {
+                repo.configure(&source, false)?;
+                let index = Index::for_repo(&repo)?;
+                if keyword_only {
+                    index.refresh_keyword(full, progress)
+                } else {
+                    index.refresh_with_progress(&mut LocalModel::load(&repo)?, full, progress)
+                }
+            })?;
             println!(
                 "Indexed {} chunks ({} embedded, {} deleted)",
                 report.documents, report.embedded, report.deleted

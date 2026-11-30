@@ -140,6 +140,7 @@ pub(crate) fn run(repo: &Repo, repair: bool, dry_run: bool) -> Result<Report> {
                     &mut model,
                     existing_private_file(&path)?,
                     false,
+                    None,
                 )?;
                 audit = inspect(repo, &path, true, true)?;
                 audit.report.action = "rebuilt_index";

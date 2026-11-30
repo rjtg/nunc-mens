@@ -95,6 +95,7 @@ fn watch(repo: &Repo, model: &SharedModel, scope: Option<&Path>, mut wait: impl 
                 documents,
                 embedded,
                 deleted,
+                ..
             })) => {
                 if documents + deleted > 0 || last_error.is_some() {
                     eprintln!(

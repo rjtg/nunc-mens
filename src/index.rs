@@ -3,6 +3,7 @@ use crate::documents::{Document, InputManifest, Kind, MatchedChunk, Provenance, 
 use crate::entries::{Commit, EntryKind, UserMetadata};
 use crate::fs::{effective_uid, lockfile, private_dir, sync_dir};
 use crate::ledger::Guard;
+use crate::reindex_progress::{self, Phase, Progress};
 use crate::repo::{Repo, hash};
 use crate::vectors::{self, Embedder, Model};
 use anyhow::{Context, Result, ensure};
@@ -125,6 +126,9 @@ pub(crate) struct Refresh {
     pub documents: usize,
     pub embedded: usize,
     pub deleted: usize,
+    pub reused: usize,
+    pub unchanged: usize,
+    pub skipped: usize,
 }
 
 #[derive(Default)]
@@ -157,11 +161,24 @@ impl<'a> Index<'a> {
     }
 
     pub(crate) fn refresh(&self, embedder: &mut impl Embedder, full: bool) -> Result<Refresh> {
-        self.refresh_mode(embedder, full, false, None)
+        self.refresh_with_progress(embedder, full, None)
     }
 
-    pub(crate) fn refresh_keyword(&self, full: bool) -> Result<Refresh> {
-        self.refresh_mode(&mut KeywordLayout, full, true, None)
+    pub(crate) fn refresh_with_progress(
+        &self,
+        embedder: &mut impl Embedder,
+        full: bool,
+        progress: Option<&Progress>,
+    ) -> Result<Refresh> {
+        self.refresh_mode(embedder, full, false, None, progress)
+    }
+
+    pub(crate) fn refresh_keyword(
+        &self,
+        full: bool,
+        progress: Option<&Progress>,
+    ) -> Result<Refresh> {
+        self.refresh_mode(&mut KeywordLayout, full, true, None, progress)
     }
 
     pub(crate) fn refresh_scoped(
@@ -169,7 +186,7 @@ impl<'a> Index<'a> {
         embedder: &mut impl Embedder,
         scope: &Path,
     ) -> Result<Refresh> {
-        self.refresh_mode(embedder, false, false, Some(scope))
+        self.refresh_mode(embedder, false, false, Some(scope), None)
     }
 
     pub(crate) fn scoped_watch_is_current(
@@ -222,6 +239,7 @@ impl<'a> Index<'a> {
         full: bool,
         keyword_only: bool,
         scope: Option<&Path>,
+        progress: Option<&Progress>,
     ) -> Result<Refresh> {
         let guard = Guard::acquire(self.repo, true)?;
         guard.cleanup_files()?;
@@ -235,9 +253,9 @@ impl<'a> Index<'a> {
             if full || !existing {
                 let snapshot = match scope {
                     Some(scope) => Snapshot::read_scoped(self.repo, scope, None)?,
-                    None => Snapshot::read(self.repo)?,
+                    None => Snapshot::read_with_progress(self.repo, progress)?,
                 };
-                self.rebuild(&path, snapshot, embedder, existing, keyword_only)
+                self.rebuild(&path, snapshot, embedder, existing, keyword_only, progress)
             } else {
                 let mut connection = open(&path, false)?;
                 let version: u32 =
@@ -248,8 +266,15 @@ impl<'a> Index<'a> {
                         "run nunc reindex before watching a source in a legacy index"
                     );
                     drop(connection);
-                    let snapshot = Snapshot::read(self.repo)?;
-                    return self.rebuild(&path, snapshot, embedder, existing, keyword_only);
+                    let snapshot = Snapshot::read_with_progress(self.repo, progress)?;
+                    return self.rebuild(
+                        &path,
+                        snapshot,
+                        embedder,
+                        existing,
+                        keyword_only,
+                        progress,
+                    );
                 }
                 let digest = check(&connection, self.repo, model)?;
                 let snapshot = match scope {
@@ -262,24 +287,33 @@ impl<'a> Index<'a> {
                             .context("run nunc reindex to populate the source manifest")?;
                         Snapshot::read_scoped(self.repo, scope, Some(manifest))?
                     }
-                    None => Snapshot::read(self.repo)?,
+                    None => Snapshot::read_with_progress(self.repo, progress)?,
                 };
                 if digest == snapshot.digest && (keyword_only || semantic_ready(&connection)?) {
+                    reindex_progress::step(progress, Phase::Saving)?;
                     let tx = connection.transaction()?;
                     ensure_keyword_schema(&tx)?;
                     tx.execute_batch(METADATA_SCHEMA)?;
                     store_search_metadata(&tx, &snapshot)?;
+                    reindex_progress::step(progress, Phase::Saving)?;
                     tx.commit()?;
+                    let documents =
+                        connection
+                            .query_row("SELECT count(*) FROM documents", [], |row| row.get(0))?;
                     return Ok(Refresh {
-                        documents: connection.query_row(
-                            "SELECT count(*) FROM documents",
-                            [],
-                            |row| row.get(0),
-                        )?,
+                        documents,
+                        unchanged: documents,
                         ..Refresh::default()
                     });
                 }
-                update_rows(&mut connection, snapshot, embedder, self.repo, keyword_only)
+                update_rows(
+                    &mut connection,
+                    snapshot,
+                    embedder,
+                    self.repo,
+                    keyword_only,
+                    progress,
+                )
             }
         };
         update().with_context(|| {
@@ -298,6 +332,7 @@ impl<'a> Index<'a> {
         embedder: &mut impl Embedder,
         existing: bool,
         keyword_only: bool,
+        progress: Option<&Progress>,
     ) -> Result<Refresh> {
         let temporary = tempfile::NamedTempFile::new_in(&self.dir)?;
         let report = {
@@ -306,7 +341,14 @@ impl<'a> Index<'a> {
             transaction.execute_batch(SCHEMA)?;
             transaction.pragma_update(None, "user_version", VERSION)?;
             transaction.commit()?;
-            update_rows(&mut connection, snapshot, embedder, self.repo, keyword_only)?
+            update_rows(
+                &mut connection,
+                snapshot,
+                embedder,
+                self.repo,
+                keyword_only,
+                progress,
+            )?
         };
         temporary.as_file().sync_all()?;
         // A crashed rollback journal belongs to the old inode and must be recovered
@@ -323,6 +365,7 @@ impl<'a> Index<'a> {
                 fs::remove_file(&journal).context("remove the inactive SQLite rollback journal")?;
             }
         }
+        reindex_progress::step(progress, Phase::Saving)?;
         temporary.persist(path)?;
         sync_dir(&self.dir)?;
         Ok(report)
@@ -630,6 +673,7 @@ fn update_rows(
     embedder: &mut impl Embedder,
     repo: &Repo,
     keyword_only: bool,
+    progress: Option<&Progress>,
 ) -> Result<Refresh> {
     let model = embedder.model();
     let transaction = conn.transaction()?;
@@ -650,7 +694,9 @@ fn update_rows(
     } else {
         &layout_key
     };
-    for parent in &snapshot.documents {
+    let total = snapshot.documents.len();
+    for (done, parent) in snapshot.documents.iter().enumerate() {
+        reindex_progress::step(progress, Phase::Chunking(done, total))?;
         let id = &parent.provenance.id;
         transaction.execute("INSERT INTO seen_parents VALUES (?1)", [id])?;
         let origin =
@@ -711,20 +757,31 @@ fn update_rows(
                 )
                 .optional()?;
             if let Some(vector) = existing {
+                report.reused += 1;
                 store(&transaction, parent, &data, &vector)?;
             } else if keyword_only {
                 complete = false;
+                report.skipped += 1;
                 store(&transaction, parent, &data, &[])?;
             } else {
                 changed.push(data);
                 if changed.len() == BATCH {
+                    reindex_progress::step(
+                        progress,
+                        Phase::Embedding(report.embedded, changed.len()),
+                    )?;
                     report.embedded += store_batch(&transaction, embedder, parent, &changed)?;
+                    reindex_progress::step(progress, Phase::Chunking(done, total))?;
                     changed.clear();
                 }
             }
         }
-        report.embedded += store_batch(&transaction, embedder, parent, &changed)?;
+        if !changed.is_empty() {
+            reindex_progress::step(progress, Phase::Embedding(report.embedded, changed.len()))?;
+            report.embedded += store_batch(&transaction, embedder, parent, &changed)?;
+        }
     }
+    reindex_progress::step(progress, Phase::Saving)?;
     if let Some(affected) = &snapshot.affected_parents {
         let mut chunks = transaction.prepare_cached(
             "DELETE FROM documents WHERE parent_id=?1 AND id NOT IN (SELECT id FROM seen)",
@@ -762,6 +819,7 @@ fn update_rows(
         ],
     )?;
     store_search_metadata(&transaction, &snapshot)?;
+    reindex_progress::step(progress, Phase::Saving)?;
     transaction.commit()?;
     Ok(report)
 }

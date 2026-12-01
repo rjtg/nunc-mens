@@ -580,6 +580,7 @@ fn execute(action: Action, argv: &[OsString]) -> Result<ExitCode> {
             keyword_only,
             no_progress,
         } => {
+            let _session = profile::begin_sync(profile::SyncKind::Reindex);
             let report = crate::reindex_progress::run(no_progress, |progress| {
                 repo.configure(&source, false)?;
                 let index = Index::for_repo(&repo)?;

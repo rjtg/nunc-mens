@@ -27,7 +27,7 @@ The [#8 report](BENCHMARK_QMD.md) covers 306 measured queries over 16 documents 
 | Issue | Work and dependencies |
 | --- | --- |
 | [#44](https://github.com/rjtg/nunc-mens/issues/44) | The [evidence benchmark design](BENCHMARK_EVIDENCE_PLAN.md) separates document ranking, delivered evidence, chunking, model choice, and output budgets. The corpus, harness, and measurements are follow-up work. |
-| [#48](https://github.com/rjtg/nunc-mens/issues/48) | Measure watcher, freshness, and lock costs independently. Use paired trials to determine which layer accounts for latency before changing defaults or adding index modes. |
+| [#48](https://github.com/rjtg/nunc-mens/issues/48) | The [initial measurements](BENCHMARK_WATCHER.md) cover 1,000–100,000 chunks, the entry-only case, and overlapping explicit and watcher-driven batch updates. Continue with tail measurements, sustained edits and retries before changing defaults or adding index modes. |
 | [#47](https://github.com/rjtg/nunc-mens/issues/47), [#45](https://github.com/rjtg/nunc-mens/issues/45), [#49](https://github.com/rjtg/nunc-mens/issues/49) | Use #48 to evaluate adaptive source sync, explicit publication, and configurable search freshness. Keep journal capture and visibility guarantees distinct from publication of external sources. |
 | [#46](https://github.com/rjtg/nunc-mens/issues/46) | Evaluate hierarchical shards against existing scoped SQLite reconciliation and exact scoring. Establish a measurable benefit and a rebuild strategy before considering implementation. |
 

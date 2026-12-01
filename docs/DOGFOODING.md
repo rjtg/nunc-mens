@@ -303,3 +303,11 @@ Formatting, both Clippy configurations, 93 default Rust tests and all seven retr
 ## Evidence benchmark design
 
 In the isolated development journal, `nunc log` recorded why the follow-up to Sparrow pairs document ranking with verified evidence delivery at equal output budgets. `nunc reindex --keyword-only --no-progress` indexed 25 chunks. `nunc search --mode keyword --limit 1 --ids EvidenceBenchmarkDecision` returned the exact UUID printed by capture. The seven existing retrieval tests passed and the example byte ranges in the design matched their canonical text. Controlled benchmark runs require the pilot corpus and scorer. [Benchmark design](BENCHMARK_EVIDENCE_PLAN.md)
+
+## Watcher isolation
+
+`nunc log` recorded why the benchmark needs separate lock wait and hold timings. With the prepared E5 model, `nunc reindex --no-progress` indexed 26 chunks. The paraphrased semantic query “How do we distinguish lock ownership time from query delays caused by a background poller?” returned the saved note at rank 1 with score 0.858 and line provenance.
+
+The earlier scratch fixture used an older query schema. Regenerating it with the current fixture generator produced 1,000 indexed chunks and 256 embeddings. At four sizes and in the entry-only control, 909 resident responses matched within each query case across watcher and freshness conditions. A temporary E5 cache disappeared between benchmark runs. The 100,000-chunk run succeeded when retried against the prepared user cache. The sandbox denied Unix socket binding, so the benchmark and socket tests ran with Unix socket support enabled. In a separate fixture, all four queued readers observed the complete source batch after publication.
+
+The full default Rust suite passed 94 tests with 18 model-dependent tests skipped by default. Both opt-in profiling tests, both Clippy configurations, formatting, and all five Python performance tests passed. Rust LSP timed out on five source files and the CLI test file, and Cargo checked them. [Measurements](BENCHMARK_WATCHER.md)

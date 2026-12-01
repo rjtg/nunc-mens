@@ -1,10 +1,11 @@
 use crate::entries::{self, ContextFields, Entry, EntryKind};
 use crate::fs::{atomic_write, lockfile, missing, private_dir, read_regular, sync_dir};
+use crate::profile::{Lock, Stage};
 use crate::repo::{Repo, hash};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use uuid::Uuid;
 
@@ -35,7 +36,7 @@ struct Tombstone {
 pub(crate) struct Guard<'a> {
     pub ledger: Ledger,
     repo: &'a Repo,
-    _lock: Option<File>,
+    _lock: Option<Lock>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -368,12 +369,10 @@ impl<'a> Guard<'a> {
             Ok(_) => {
                 private_dir(&repo.local())?;
                 let file = lockfile(&repo.local().join("memory.lock"))?;
-                if write {
-                    file.lock()?;
-                } else {
-                    file.lock_shared()?;
-                }
-                Some(file)
+                Some(
+                    Lock::acquire(file, write, Stage::LedgerLockWait, Stage::LedgerLockHold)
+                        .context("lock durable memory state")?,
+                )
             }
             Err(err) if !write && err.kind() == io::ErrorKind::NotFound => None,
             Err(err) => return Err(err).context("lock durable memory state"),

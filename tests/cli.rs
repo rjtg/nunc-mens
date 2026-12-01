@@ -2180,10 +2180,61 @@ fn search_profiling_preserves_stdout_and_requires_opt_in() -> Result<()> {
                 .strip_prefix("nunc-profile ")
                 .context("missing stderr profile")?,
         )?;
-        for stage in ["cli", "keyword_scan", "source_filter", "context", "format"] {
+        for stage in [
+            "cli",
+            "keyword_scan",
+            "source_filter",
+            "context",
+            "freshness",
+            "format",
+            "ledger_lock_wait",
+            "ledger_lock_hold",
+            "index_lock_wait",
+            "index_lock_hold",
+        ] {
             assert!(report[stage].is_u64());
         }
         assert!(report.get("model_load").is_none());
+    } else {
+        assert!(stderr.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn reindex_profiling_reports_sync_stages_on_stderr_only() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fixture.log_id("Publish after preparing the input snapshot.")?;
+    let output = checked(
+        fixture
+            .nunc(&["reindex", "--keyword-only", "--no-progress"])
+            .env("NUNC_SEARCH_PROFILE", "1")
+            .output()?,
+    )?;
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "Indexed 1 chunks (0 embedded, 0 deleted)\n"
+    );
+    let stderr = String::from_utf8(output.stderr)?;
+    if cfg!(feature = "search-profile") {
+        let report: Value = serde_json::from_str(
+            stderr
+                .strip_prefix("nunc-sync ")
+                .context("missing sync profile")?,
+        )?;
+        assert_eq!(report["kind"], "reindex");
+        assert!(report["started_ns"].is_u64());
+        let stages = &report["stages_ns"];
+        for stage in [
+            "sync_prepare",
+            "sync_commit",
+            "ledger_lock_wait",
+            "ledger_lock_hold",
+            "index_lock_wait",
+            "index_lock_hold",
+        ] {
+            assert!(stages[stage].is_u64(), "missing stage {stage}");
+        }
     } else {
         assert!(stderr.is_empty());
     }

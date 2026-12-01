@@ -3,6 +3,7 @@ use crate::documents::{Document, InputManifest, Kind, MatchedChunk, Provenance, 
 use crate::entries::{Commit, EntryKind, UserMetadata};
 use crate::fs::{effective_uid, lockfile, private_dir, sync_dir};
 use crate::ledger::Guard;
+use crate::profile::{self, Lock, Stage};
 use crate::reindex_progress::{self, Phase, Progress};
 use crate::repo::{Repo, hash};
 use crate::vectors::{self, Embedder, Model};
@@ -11,7 +12,7 @@ use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, params, params_from_iter,
 };
 use std::collections::HashMap;
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -136,7 +137,7 @@ pub(crate) struct ReadCache(Option<(PathBuf, u64, u64, Rc<Connection>)>);
 
 pub(crate) struct Reader {
     conn: Rc<Connection>,
-    _lock: File,
+    _lock: Lock,
     pub digest: String,
     pub strategy: Strategy,
     dimensions: usize,
@@ -244,17 +245,22 @@ impl<'a> Index<'a> {
         let guard = Guard::acquire(self.repo, true)?;
         guard.cleanup_files()?;
         self.prepare()?;
-        let lock = lockfile(&self.dir.join("index.lock"))?;
-        lock.lock().context("lock index for refresh")?;
+        let _lock = Lock::acquire(
+            lockfile(&self.dir.join("index.lock"))?,
+            true,
+            Stage::IndexLockWait,
+            Stage::IndexLockHold,
+        )
+        .context("lock index for refresh")?;
         let path = self.path();
         let existing = existing_private_file(&path)?;
         let model = embedder.model();
         let mut update = || -> Result<Refresh> {
             if full || !existing {
-                let snapshot = match scope {
-                    Some(scope) => Snapshot::read_scoped(self.repo, scope, None)?,
-                    None => Snapshot::read_with_progress(self.repo, progress)?,
-                };
+                let snapshot = profile::measure(Stage::SyncPrepare, || match scope {
+                    Some(scope) => Snapshot::read_scoped(self.repo, scope, None),
+                    None => Snapshot::read_with_progress(self.repo, progress),
+                })?;
                 self.rebuild(&path, snapshot, embedder, existing, keyword_only, progress)
             } else {
                 let mut connection = open(&path, false)?;
@@ -266,7 +272,9 @@ impl<'a> Index<'a> {
                         "run nunc reindex before watching a source in a legacy index"
                     );
                     drop(connection);
-                    let snapshot = Snapshot::read_with_progress(self.repo, progress)?;
+                    let snapshot = profile::measure(Stage::SyncPrepare, || {
+                        Snapshot::read_with_progress(self.repo, progress)
+                    })?;
                     return self.rebuild(
                         &path,
                         snapshot,
@@ -277,7 +285,7 @@ impl<'a> Index<'a> {
                     );
                 }
                 let digest = check(&connection, self.repo, model)?;
-                let snapshot = match scope {
+                let snapshot = profile::measure(Stage::SyncPrepare, || match scope {
                     Some(scope) => {
                         ensure!(
                             semantic_ready(&connection)?,
@@ -285,10 +293,10 @@ impl<'a> Index<'a> {
                         );
                         let manifest = input_manifest(&connection, &digest)?
                             .context("run nunc reindex to populate the source manifest")?;
-                        Snapshot::read_scoped(self.repo, scope, Some(manifest))?
+                        Snapshot::read_scoped(self.repo, scope, Some(manifest))
                     }
-                    None => Snapshot::read_with_progress(self.repo, progress)?,
-                };
+                    None => Snapshot::read_with_progress(self.repo, progress),
+                })?;
                 if digest == snapshot.digest && (keyword_only || semantic_ready(&connection)?) {
                     reindex_progress::step(progress, Phase::Saving)?;
                     let tx = connection.transaction()?;
@@ -296,7 +304,7 @@ impl<'a> Index<'a> {
                     tx.execute_batch(METADATA_SCHEMA)?;
                     store_search_metadata(&tx, &snapshot)?;
                     reindex_progress::step(progress, Phase::Saving)?;
-                    tx.commit()?;
+                    profile::measure(Stage::SyncCommit, || tx.commit())?;
                     let documents =
                         connection
                             .query_row("SELECT count(*) FROM documents", [], |row| row.get(0))?;
@@ -340,7 +348,7 @@ impl<'a> Index<'a> {
             let transaction = connection.transaction()?;
             transaction.execute_batch(SCHEMA)?;
             transaction.pragma_update(None, "user_version", VERSION)?;
-            transaction.commit()?;
+            profile::measure(Stage::SyncCommit, || transaction.commit())?;
             update_rows(
                 &mut connection,
                 snapshot,
@@ -445,8 +453,13 @@ impl<'a> Index<'a> {
             return Ok(None);
         }
         private_dir(&self.dir)?;
-        let lock = lockfile(&self.dir.join("index.lock"))?;
-        lock.lock_shared().context("lock index for reading")?;
+        let lock = Lock::acquire(
+            lockfile(&self.dir.join("index.lock"))?,
+            false,
+            Stage::IndexLockWait,
+            Stage::IndexLockHold,
+        )
+        .context("lock index for reading")?;
         let open_reader = || -> Result<Option<Reader>> {
             let Some(meta) = private_file_metadata(&path)? else {
                 cache.0 = None;
@@ -820,7 +833,7 @@ fn update_rows(
     )?;
     store_search_metadata(&transaction, &snapshot)?;
     reindex_progress::step(progress, Phase::Saving)?;
-    transaction.commit()?;
+    profile::measure(Stage::SyncCommit, || transaction.commit())?;
     Ok(report)
 }
 
@@ -900,8 +913,7 @@ fn store_batch(
         return Ok(0);
     }
     let passages: Vec<_> = chunks.iter().map(|chunk| chunk.text).collect();
-    let embeddings = embedder
-        .passages(&passages)
+    let embeddings = profile::measure(Stage::SyncEmbedding, || embedder.passages(&passages))
         .context("embed changed chunks")?;
     ensure!(
         embeddings.len() == chunks.len(),

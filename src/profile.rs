@@ -1,4 +1,4 @@
-//! Timing for the standalone scale benchmark. The default build elides every span.
+//! Timing and experiment switches for the benchmark build.
 
 #[derive(Clone, Copy)]
 pub(crate) enum Stage {
@@ -15,18 +15,71 @@ pub(crate) enum Stage {
     Context,
     Freshness,
     Format,
+    LedgerLockWait,
+    LedgerLockHold,
+    IndexLockWait,
+    IndexLockHold,
+    WatchProbe,
+    SyncPrepare,
+    SyncEmbedding,
+    SyncCommit,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SyncKind {
+    Watch,
+    Reindex,
+}
+
+pub(crate) fn ablation(variable: &str) -> bool {
+    #[cfg(feature = "search-profile")]
+    {
+        std::env::var_os(variable).as_deref() == Some("1".as_ref())
+            && std::env::var_os("NUNC_SEARCH_PROFILE").as_deref() == Some("1".as_ref())
+    }
+    #[cfg(not(feature = "search-profile"))]
+    {
+        let _ = variable;
+        false
+    }
+}
+
+pub(crate) struct Lock {
+    _file: std::fs::File,
+    _hold: Timing,
+}
+
+impl Lock {
+    pub(crate) fn acquire(
+        file: std::fs::File,
+        exclusive: bool,
+        wait: Stage,
+        hold: Stage,
+    ) -> std::io::Result<Self> {
+        measure(wait, || {
+            if exclusive {
+                file.lock()
+            } else {
+                file.lock_shared()
+            }
+        })?;
+        Ok(Self {
+            _file: file,
+            _hold: span(hold),
+        })
+    }
 }
 
 #[cfg(feature = "search-profile")]
 mod enabled {
-    use super::Stage;
+    use super::{Stage, SyncKind};
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeMap;
     use std::io::{self, Write};
-    use std::time::Instant;
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     impl Stage {
-        const ALL: [Stage; 13] = [
+        const ALL: [Stage; 21] = [
             Self::Repository,
             Self::SearchSetup,
             Self::ModelLoad,
@@ -40,6 +93,14 @@ mod enabled {
             Self::Context,
             Self::Freshness,
             Self::Format,
+            Self::LedgerLockWait,
+            Self::LedgerLockHold,
+            Self::IndexLockWait,
+            Self::IndexLockHold,
+            Self::WatchProbe,
+            Self::SyncPrepare,
+            Self::SyncEmbedding,
+            Self::SyncCommit,
         ];
 
         fn name(self) -> &'static str {
@@ -57,6 +118,14 @@ mod enabled {
                 Self::Context => "context",
                 Self::Freshness => "freshness",
                 Self::Format => "format",
+                Self::LedgerLockWait => "ledger_lock_wait",
+                Self::LedgerLockHold => "ledger_lock_hold",
+                Self::IndexLockWait => "index_lock_wait",
+                Self::IndexLockHold => "index_lock_hold",
+                Self::WatchProbe => "watch_probe",
+                Self::SyncPrepare => "sync_prepare",
+                Self::SyncEmbedding => "sync_embedding",
+                Self::SyncCommit => "sync_commit",
             }
         }
     }
@@ -77,12 +146,37 @@ mod enabled {
 
     pub(crate) struct Session(Instant);
 
-    pub(crate) fn begin() -> Option<Session> {
+    pub(crate) struct SyncSession {
+        elapsed: Session,
+        kind: SyncKind,
+        started_ns: u128,
+    }
+
+    fn start() -> Option<Session> {
         if std::env::var_os("NUNC_SEARCH_PROFILE").as_deref() != Some("1".as_ref()) {
             return None;
         }
         ACTIVE.set(true);
         Some(Session(Instant::now()))
+    }
+
+    pub(crate) fn begin() -> Option<SearchSession> {
+        start().map(SearchSession)
+    }
+
+    pub(crate) fn begin_sync(kind: SyncKind) -> Option<SyncSession> {
+        start().map(|elapsed| SyncSession {
+            elapsed,
+            kind,
+            started_ns: wall_time_ns(),
+        })
+    }
+
+    fn wall_time_ns() -> u128 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
     }
 
     pub(crate) fn query_cache(hit: bool, cacheable: bool) {
@@ -91,11 +185,11 @@ mod enabled {
         }
     }
 
-    impl Drop for Session {
-        fn drop(&mut self) {
+    impl Session {
+        fn finish(&self) -> BTreeMap<&'static str, u128> {
             ACTIVE.set(false);
             let total = self.0.elapsed().as_nanos();
-            let report = SAMPLES.with_borrow_mut(|samples| {
+            SAMPLES.with_borrow_mut(|samples| {
                 let mut report = BTreeMap::new();
                 for stage in Stage::ALL {
                     let sample = &mut samples[stage as usize];
@@ -107,7 +201,15 @@ mod enabled {
                 }
                 report.insert("cli", total);
                 report
-            });
+            })
+        }
+    }
+
+    pub(crate) struct SearchSession(Session);
+
+    impl Drop for SearchSession {
+        fn drop(&mut self) {
+            let report = self.0.finish();
             let mut err = io::stderr().lock();
             if let Ok(json) = serde_json::to_string(&report) {
                 let _ = writeln!(err, "nunc-profile {json}");
@@ -120,6 +222,23 @@ mod enabled {
             }
         }
     }
+
+    impl Drop for SyncSession {
+        fn drop(&mut self) {
+            let kind = match self.kind {
+                SyncKind::Watch => "watch",
+                SyncKind::Reindex => "reindex",
+            };
+            let report = serde_json::json!({
+                "kind": kind,
+                "started_ns": self.started_ns,
+                "stages_ns": self.elapsed.finish(),
+            });
+            let _ = writeln!(io::stderr().lock(), "nunc-sync {report}");
+        }
+    }
+
+    pub(crate) type Timing = Option<Span>;
 
     pub(crate) struct Span(Stage, Instant);
 
@@ -140,7 +259,7 @@ mod enabled {
 }
 
 #[cfg(feature = "search-profile")]
-pub(crate) use enabled::{begin, query_cache, span};
+pub(crate) use enabled::{Timing, begin, begin_sync, query_cache, span};
 
 #[cfg(not(feature = "search-profile"))]
 pub(crate) struct Disabled;
@@ -152,6 +271,12 @@ impl Drop for Disabled {
 pub(crate) fn begin() -> Disabled {
     Disabled
 }
+#[cfg(not(feature = "search-profile"))]
+pub(crate) fn begin_sync(_: SyncKind) -> Disabled {
+    Disabled
+}
+#[cfg(not(feature = "search-profile"))]
+type Timing = Disabled;
 #[cfg(not(feature = "search-profile"))]
 pub(crate) fn span(_: Stage) -> Disabled {
     Disabled

@@ -794,6 +794,9 @@ pub(crate) fn search_with(
     drop(reader);
     checkpoint()?;
     let current = profile::measure(Stage::Freshness, || {
+        if shared_model.is_some() && profile::ablation("NUNC_PROFILE_NO_FRESHNESS") {
+            return Ok(true);
+        }
         snapshot_is_current(
             repo,
             &guard.ledger,

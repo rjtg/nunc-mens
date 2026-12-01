@@ -1,5 +1,6 @@
 use crate::index::{Index, ReadCache, Refresh};
 use crate::model::{MODEL, SharedModel};
+use crate::profile::{self, Stage, SyncKind};
 use crate::repo::{Repo, source_path};
 use anyhow::{Context, Result, anyhow};
 use signal_hook::{
@@ -66,6 +67,9 @@ pub(crate) fn during_capture(
     model: &SharedModel,
     capture: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
+    if profile::ablation("NUNC_PROFILE_NO_WATCH") {
+        return capture();
+    }
     thread::scope(|scope| {
         let (stop, receiver) = mpsc::channel::<()>();
         let worker = thread::Builder::new()
@@ -90,7 +94,11 @@ fn watch(repo: &Repo, model: &SharedModel, scope: Option<&Path>, mut wait: impl 
     let mut last_error = None;
     let mut cache = ReadCache::default();
     loop {
-        match refresh_if_needed(repo, model, &mut cache, scope) {
+        let result = {
+            let _session = profile::begin_sync(SyncKind::Watch);
+            refresh_if_needed(repo, model, &mut cache, scope)
+        };
+        match result {
             Ok(Some(Refresh {
                 documents,
                 embedded,
@@ -130,10 +138,10 @@ fn refresh_if_needed(
     let index = Index::for_repo(repo)?;
     // Missing and legacy indexes use the usual reconciliation path, as do probe
     // errors. Refresh retains responsibility for migrations and diagnostics.
-    let current = match scope {
+    let current = profile::measure(Stage::WatchProbe, || match scope {
         Some(scope) => index.scoped_watch_is_current(MODEL, scope, cache),
         None => index.watch_is_current(MODEL, cache),
-    };
+    });
     if current.unwrap_or(false) {
         return Ok(None);
     }

@@ -1,13 +1,28 @@
 import contextlib
 import io
+import json
 import unittest
 
+from benchmarks.performance.compare_sync import snapshot
 from benchmarks.performance.run import read_profile
 from benchmarks.performance.resident import ServerRun
 from benchmarks.performance.summarize import summarize, tail
 
 
 class PerformanceTests(unittest.TestCase):
+    def test_overlap_snapshot_rejects_mixed_and_duplicate_revisions(self):
+        def result(*hits):
+            return json.dumps({"results": [{"path": path, "text": text} for path, text in hits]})
+
+        before = ("docs/only-before.md", "revision before")
+        after = ("docs/only-after.md", "revision after")
+        shared = ("docs/shared.md", "revision after")
+        self.assertEqual(snapshot(result(shared, after)), "after")
+        with self.assertRaisesRegex(ValueError, "partial"):
+            snapshot(result(shared, before))
+        with self.assertRaisesRegex(ValueError, "multiple"):
+            snapshot(result(shared, after, after))
+
     def test_requires_one_timing_record_on_stderr(self):
         timing = b'nunc-profile {"cli":3, "format":1}'
         self.assertEqual(read_profile(b"note\n" + timing), {"cli": 3, "format": 1})

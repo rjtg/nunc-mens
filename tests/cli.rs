@@ -3076,12 +3076,16 @@ fn real_markdown_bundle_preserves_fences_budgets_and_visibility() -> Result<()> 
         "--limit",
         "10",
     ];
-    let stale = fixture.run(&args)?;
-    assert!(String::from_utf8(stale.stderr)?.contains("Index needs refresh"));
+    let after_forget = fixture.run(&args)?;
+    assert!(
+        after_forget.stderr.is_empty(),
+        "the purge updates the input manifest: {}",
+        String::from_utf8_lossy(&after_forget.stderr)
+    );
     fixture.run(&["reindex"])?;
     let result = fixture.run(&args)?;
     assert!(result.stderr.is_empty());
-    assert_eq!(result.stdout, stale.stdout);
+    assert_eq!(result.stdout, after_forget.stdout);
     let stdout = String::from_utf8(result.stdout)?;
     assert!(stdout.starts_with("## Result 1\n"));
     assert!(stdout.contains(body));

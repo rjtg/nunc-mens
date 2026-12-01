@@ -21,6 +21,7 @@ pub(crate) enum Stage {
     IndexLockHold,
     WatchProbe,
     SyncPrepare,
+    SyncChunk,
     SyncEmbedding,
     SyncCommit,
 }
@@ -79,7 +80,7 @@ mod enabled {
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
     impl Stage {
-        const ALL: [Stage; 21] = [
+        const ALL: [Stage; 22] = [
             Self::Repository,
             Self::SearchSetup,
             Self::ModelLoad,
@@ -99,6 +100,7 @@ mod enabled {
             Self::IndexLockHold,
             Self::WatchProbe,
             Self::SyncPrepare,
+            Self::SyncChunk,
             Self::SyncEmbedding,
             Self::SyncCommit,
         ];
@@ -124,6 +126,7 @@ mod enabled {
                 Self::IndexLockHold => "index_lock_hold",
                 Self::WatchProbe => "watch_probe",
                 Self::SyncPrepare => "sync_prepare",
+                Self::SyncChunk => "sync_chunk",
                 Self::SyncEmbedding => "sync_embedding",
                 Self::SyncCommit => "sync_commit",
             }
@@ -134,13 +137,15 @@ mod enabled {
     struct Sample {
         nanoseconds: u128,
         calls: usize,
+        window: Option<(Instant, Instant)>,
     }
 
     thread_local! {
         static ACTIVE: Cell<bool> = const { Cell::new(false) };
+        static SYNC_ACTIVE: Cell<bool> = const { Cell::new(false) };
         static CACHE: Cell<Option<(bool, bool)>> = const { Cell::new(None) };
         static SAMPLES: RefCell<[Sample; Stage::ALL.len()]> = const {
-            RefCell::new([Sample { nanoseconds: 0, calls: 0 }; Stage::ALL.len()])
+            RefCell::new([Sample { nanoseconds: 0, calls: 0, window: None }; Stage::ALL.len()])
         };
     }
 
@@ -165,10 +170,13 @@ mod enabled {
     }
 
     pub(crate) fn begin_sync(kind: SyncKind) -> Option<SyncSession> {
-        start().map(|elapsed| SyncSession {
-            elapsed,
-            kind,
-            started_ns: wall_time_ns(),
+        start().map(|elapsed| {
+            SYNC_ACTIVE.set(true);
+            SyncSession {
+                elapsed,
+                kind,
+                started_ns: wall_time_ns(),
+            }
         })
     }
 
@@ -225,6 +233,7 @@ mod enabled {
 
     impl Drop for SyncSession {
         fn drop(&mut self) {
+            SYNC_ACTIVE.set(false);
             let kind = match self.kind {
                 SyncKind::Watch => "watch",
                 SyncKind::Reindex => "reindex",
@@ -232,9 +241,26 @@ mod enabled {
             let report = serde_json::json!({
                 "kind": kind,
                 "started_ns": self.started_ns,
+                "stage_windows_ns": self.stage_windows(),
                 "stages_ns": self.elapsed.finish(),
             });
             let _ = writeln!(io::stderr().lock(), "nunc-sync {report}");
+        }
+    }
+
+    impl SyncSession {
+        fn stage_windows(&self) -> BTreeMap<&'static str, [u128; 2]> {
+            SAMPLES.with_borrow_mut(|samples| {
+                Stage::ALL
+                    .into_iter()
+                    .filter_map(|stage| {
+                        let (start, end) = samples[stage as usize].window.take()?;
+                        let offset =
+                            |instant: Instant| instant.duration_since(self.elapsed.0).as_nanos();
+                        Some((stage.name(), [offset(start), offset(end)]))
+                    })
+                    .collect()
+            })
         }
     }
 
@@ -248,11 +274,16 @@ mod enabled {
 
     impl Drop for Span {
         fn drop(&mut self) {
-            let elapsed = self.1.elapsed().as_nanos();
+            let end = Instant::now();
+            let elapsed = end.duration_since(self.1).as_nanos();
             SAMPLES.with_borrow_mut(|samples| {
                 let sample = &mut samples[self.0 as usize];
                 sample.nanoseconds += elapsed;
                 sample.calls += 1;
+                if SYNC_ACTIVE.get() {
+                    let start = sample.window.map_or(self.1, |(start, _)| start.min(self.1));
+                    sample.window = Some((start, end));
+                }
             });
         }
     }

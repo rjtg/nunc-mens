@@ -3,13 +3,22 @@ import io
 import json
 import unittest
 
-from benchmarks.performance.compare_sync import snapshot
+from benchmarks.performance.compare_sync import overlaps_phases, snapshot
 from benchmarks.performance.run import read_profile
 from benchmarks.performance.resident import ServerRun
 from benchmarks.performance.summarize import summarize, tail
 
 
 class PerformanceTests(unittest.TestCase):
+    def test_phase_overlap_counts_only_requests_that_span_the_whole_phase(self):
+        report = {"started_ns": 200, "stage_windows_ns": {"sync_commit": [50, 80]}}
+        requests = [
+            {"started_ns": 250, "finished_ns": 280},
+            {"started_ns": 255, "finished_ns": 300},
+            {"started_ns": 220, "finished_ns": 275},
+        ]
+        self.assertEqual(overlaps_phases(report, requests), {"sync_commit": 1})
+
     def test_overlap_snapshot_rejects_mixed_and_duplicate_revisions(self):
         def result(*hits):
             return json.dumps({"results": [{"path": path, "text": text} for path, text in hits]})

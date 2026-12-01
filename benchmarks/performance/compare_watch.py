@@ -86,6 +86,7 @@ def compare(args, emit):
             emit({
                 "record": "server", "condition": label, "mode": mode,
                 "startup_seconds": server.startup_seconds, "peak_rss_kib": server.peak_rss_kib,
+                "cpu_seconds": server.cpu_seconds,
             })
 
 

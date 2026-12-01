@@ -739,8 +739,10 @@ fn update_rows(
                 } else {
                     &layout_key
                 };
-                let layout = chunk::layout(&parent.text, parent.markdown, &settings, embedder)
-                    .with_context(|| format!("chunk {}", parent.provenance.path))?;
+                let layout = profile::measure(Stage::SyncChunk, || {
+                    chunk::layout(&parent.text, parent.markdown, &settings, embedder)
+                })
+                .with_context(|| format!("chunk {}", parent.provenance.path))?;
                 transaction.execute(
                     "INSERT OR REPLACE INTO parents VALUES (?1,?2,?3,?4,?5,?6)",
                     params![

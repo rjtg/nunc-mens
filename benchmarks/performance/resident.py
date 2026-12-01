@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 import json
+import os
 from pathlib import Path
 import stat
 import subprocess
@@ -28,6 +29,7 @@ class ServerRun:
     startup_seconds: float
     peak_rss_kib: Optional[int] = None
     lines: list[bytes] = field(default_factory=list)
+    cpu_seconds: Optional[float] = None
 
     def profiles(self, mode, expected):
         stages = []
@@ -64,6 +66,12 @@ def peak_memory(pid):
     raise ValueError("server status lacks peak RSS")
 
 
+def cpu_seconds(pid):
+    stat_fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    user_ticks, system_ticks = map(int, stat_fields[11:13])
+    return (user_ticks + system_ticks) / os.sysconf("SC_CLK_TCK")
+
+
 @contextmanager
 def resident(nunc, repo, env):
     socket = repo / ".nunc/search-runtime/search.sock"
@@ -88,6 +96,7 @@ def resident(nunc, repo, env):
                 server = ServerRun(time.perf_counter() - started)
                 yield server
                 server.peak_rss_kib = peak_memory(process.pid)
+                server.cpu_seconds = cpu_seconds(process.pid)
             finally:
                 process.terminate()
                 try:

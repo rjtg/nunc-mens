@@ -2227,6 +2227,7 @@ fn reindex_profiling_reports_sync_stages_on_stderr_only() -> Result<()> {
         let stages = &report["stages_ns"];
         for stage in [
             "sync_prepare",
+            "sync_chunk",
             "sync_commit",
             "ledger_lock_wait",
             "ledger_lock_hold",
@@ -2234,6 +2235,10 @@ fn reindex_profiling_reports_sync_stages_on_stderr_only() -> Result<()> {
             "index_lock_hold",
         ] {
             assert!(stages[stage].is_u64(), "missing stage {stage}");
+            let window = &report["stage_windows_ns"][stage];
+            let start = window[0].as_u64().context("missing stage window start")?;
+            let end = window[1].as_u64().context("missing stage window end")?;
+            assert!(start <= end && end - start >= stages[stage].as_u64().context("missing time")?);
         }
     } else {
         assert!(stderr.is_empty());

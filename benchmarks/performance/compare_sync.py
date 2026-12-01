@@ -93,9 +93,10 @@ def overlap_writer(nunc, repo, env, ledger_lock, index_lock, emit):
                     writer.wait(timeout=10)
         if writer.returncode:
             raise RuntimeError(diagnostics.decode(errors="replace"))
+    report = sync_report(diagnostics)
     emit({
         "record": "refresh", "started_ns": started_ns, "index_summary": result.decode().strip(),
-        "profile": sync_report(diagnostics),
+        "profile": report,
     })
 
 
@@ -110,6 +111,16 @@ def snapshot(data):
         ):
             return revision
     raise ValueError("search returned a partial or unexpected snapshot")
+
+
+def overlaps_phases(report, requests):
+    origin = report["started_ns"]
+    return {
+        stage: sum(row["started_ns"] <= origin + start and row["finished_ns"] >= origin + finish
+                   for row in requests)
+        for stage, (start, finish) in report["stage_windows_ns"].items()
+        if stage in ("sync_prepare", "sync_chunk", "sync_embedding", "sync_commit")
+    }
 
 
 def measure_watcher(args, repo, env, query, change, emit):
@@ -145,9 +156,34 @@ def measure_watcher(args, repo, env, query, change, emit):
         "record": "watcher", "edit_to_observed_seconds": (first - edited_at) / 1e9,
         "edit_to_current_batch_seconds": (all_current - edited_at) / 1e9,
         "edited_ns": edited_at, "before": before, "observed": observed, "sync_profiles": sync,
-        "server_peak_rss_kib": server.peak_rss_kib,
+        "server_peak_rss_kib": server.peak_rss_kib, "server_cpu_seconds": server.cpu_seconds,
         "stages_ns_in_service_order": [timing for timing, _ in profiles],
     })
+
+
+def measure_recovery(args, repo, env, query, change, emit):
+    unavailable = {**env, "NUNC_MODEL_CACHE_DIR": str(repo.parent / "unavailable-model")}
+    with resident(args.nunc, repo, unavailable) as failed:
+        before = query()
+        change()
+        # Allow at least one full watcher interval to attempt the modified snapshot.
+        time.sleep(2.5)
+        stalled = query(allow_stale=True)
+        if before["snapshot"] != "before" or stalled["snapshot"] != "before" or not stalled["warning"]:
+            raise ValueError("the failed refresh altered the previously published snapshot")
+    if not any(b"indexing pending: model unavailable" in line for line in failed.lines):
+        raise ValueError("missing model did not produce the expected indexing diagnostic")
+    with resident(args.nunc, repo, env) as resumed:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            recovered = query(allow_stale=True)
+            if recovered["snapshot"] == "after":
+                break
+            time.sleep(.10)
+        else:
+            raise TimeoutError("the restarted watcher did not publish the pending source changes")
+    emit({"record": "recovery", "before": before, "stalled": stalled, "recovered": recovered,
+          "server_peak_rss_kib": resumed.peak_rss_kib})
 
 
 def compare(args, scratch, emit):
@@ -205,13 +241,17 @@ def compare(args, scratch, emit):
     if args.publication == "watcher":
         measure_watcher(args, repo, env, query, change, emit)
         return
+    if args.publication == "recovery":
+        measure_recovery(args, repo, env, query, change, emit)
+        return
 
     with resident(args.nunc, repo, env) as server:
         before = query()
         if before["snapshot"] != "before":
             raise ValueError("initial response differs from the prebuilt index")
         change()
-        with overlap_writer(args.nunc, repo, env, ledger_lock, index_lock, emit) as release:
+        refresh = []
+        with overlap_writer(args.nunc, repo, env, ledger_lock, index_lock, refresh.append) as release:
             barrier = threading.Barrier(args.clients + 1, timeout=30)
 
             def reader():
@@ -230,6 +270,11 @@ def compare(args, scratch, emit):
         after = query()
         if any(row["snapshot"] != "after" for row in [*responses, after]):
             raise ValueError("successful refresh did not publish exactly one new snapshot")
+    record, = refresh
+    phase_overlap = overlaps_phases(record["profile"], responses)
+    if len(phase_overlap) != 4 or any(count != args.clients for count in phase_overlap.values()):
+        raise ValueError("the controlled queries did not overlap every write phase")
+    emit(record)
     profiles = server.profiles("keyword", args.clients + 2)
     if not any(timing["ledger_lock_wait"] >= args.hold_ms * 500_000
                for timing, _ in profiles[1:-1]):
@@ -237,6 +282,7 @@ def compare(args, scratch, emit):
     emit({
         "record": "readers", "before": before, "queued": responses, "after": after,
         "released_ns": released_ns, "server_peak_rss_kib": server.peak_rss_kib,
+        "server_cpu_seconds": server.cpu_seconds, "phase_overlap": phase_overlap,
         # The socket serializes requests, and launch and service order can differ.
         "stages_ns_in_service_order": [timing for timing, _ in profiles],
     })
@@ -248,7 +294,7 @@ def main():
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--clients", type=int, default=4)
     parser.add_argument("--hold-ms", type=int, default=300)
-    parser.add_argument("--publication", choices=("explicit", "watcher"), default="explicit")
+    parser.add_argument("--publication", choices=("explicit", "watcher", "recovery"), default="explicit")
     args = parser.parse_args()
     if not 1 <= args.clients <= 8 or args.hold_ms < 100:
         parser.error("use 1–8 clients and a hold of at least 100 milliseconds")

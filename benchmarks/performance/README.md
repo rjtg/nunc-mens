@@ -177,3 +177,19 @@ Run the explicit experiment with `--clients 1` for the single-reader control.
 The runner records when it releases the injected lock. It reports client
 times independently of the server profiles because concurrent client launch
 and completion order can differ from service order.
+
+Use `--publication recovery` to repeat the batch with an unavailable model
+cache, verify the old snapshot remains readable, and restart with the prepared
+cache. Use the separate churn runner to exercise repeated changes to one file.
+
+```sh
+python3 -B -m benchmarks.performance.compare_churn \
+  --nunc target/release/nunc --model-cache "$NUNC_MODEL_CACHE_DIR" \
+  --pattern continuous --output "$scratch/churn.jsonl"
+```
+
+The other patterns are `single` and `bursts`. The output records observed
+generations, edit-to-search latency, resident CPU and peak RSS. Sync profiles
+include elapsed stage totals and phase windows relative to the sync sample's
+start. A stage window spans its first and last invocation. Nested and repeated
+stage windows can overlap and should not be added together.

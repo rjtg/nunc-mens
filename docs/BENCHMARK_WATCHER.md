@@ -40,17 +40,44 @@ Median query ledger wait stayed within 2–4 µs through 100,000 chunks. Median 
 
 The separate entry-only control indexed 1,000 chunks from 200 memories with no registered external sources. Median freshness was 1.25–1.30 ms across the three modes and both watcher states. Client medians stayed near 25 ms. All 99 responses matched within each query case. The baseline still runs the journal watcher probe when enabled. This control measures the current entry-only path. [Entry-only data](../benchmarks/performance/results/watcher-isolation-journal-linux-x86_64.jsonl.gz)
 
+### Exact-file latency tails
+
+The 100,000-chunk exact-file keyword trial repeated the same request 100 times per condition after one first request. The table uses nearest-rank percentiles. All responses matched across conditions.
+
+| Condition | Minimum | p50 | p95 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Watcher on | 732.9 ms | 756.4 ms | 803.5 ms | 827.1 ms | 862.2 ms |
+| Watcher off | 747.2 ms | 760.7 ms | 816.4 ms | 837.7 ms | 843.7 ms |
+| Watcher off, freshness bypassed | 23.9 ms | 24.9 ms | 25.2 ms | 25.3 ms | 25.5 ms |
+
+Median freshness was 731.8 ms with the watcher active and 742.0 ms with it disabled. The two distributions overlap. The trial establishes the cost of checking the full source snapshot for this narrow query. Its p99 describes this run and workload. [Exact-file tail data](../benchmarks/performance/results/watcher-isolation-tail-linux-x86_64.jsonl.gz)
+
 ## Batch update with queued readers
 
-A separate fixture held 419 chunks from source files with 1–16 headings. The batch changed one file, added one, and deleted one. Unchanged explicit reindex held the ledger for 4.56 ms, embedded nothing, and spent 1.98 seconds in the command overall. The changed reindex embedded two chunks and deleted two. In the deliberate overlap trial, the harness held a shared index lock until four socket clients were queued behind the reindex's exclusive ledger lock.
+A separate fixture held 419 chunks from source files with 1–16 headings. The batch changed one file, added one, and deleted one. Unchanged explicit reindex held the ledger for 4.26 ms, embedded nothing, and took 1.96 seconds overall. The changed reindex embedded two chunks and deleted two. In the deliberate overlap trial, the harness held a shared index lock until four socket clients were queued behind the reindex's exclusive ledger lock.
 
-- The writer waited 305.46 ms for the injected index lock, held the index lock 40.64 ms, and held the ledger lock 346.14 ms. Within the write, snapshot read took 4.16 ms, passage embedding 21.53 ms, and SQLite commit 0.15 ms.
-- The first serviced query waited 328.17 ms for the ledger. The other requests waited in the resident queue and all four returned the same complete new revision. Their pre-update counterpart returned the complete old revision.
-- The single-client trial waited 331.30 ms for the ledger and observed the complete new revision in 343.84 ms of client time. [Single-client data](../benchmarks/performance/results/watcher-sync-one-linux-x86_64.jsonl)
-- With watcher-driven publication on the same fixture, 124 requests returned the coherent old revision with a stale warning and four returned the new revision. The first client saw the change 4.07 seconds after the batch. Maximum observed ledger wait was 3.81 µs in that run. Timing includes polling and the watcher session's model initialization.
+- The writer waited 303.52 ms for the injected index lock, held the index lock 45.81 ms, and held the ledger lock 349.36 ms. Within the write, snapshot read took 3.48 ms, layout 0.49 ms, passage embedding 26.65 ms, and SQLite commit 0.15 ms. The raw phase windows confirm that all four client requests overlapped each phase.
+- The first serviced query waited 330.06 ms for the ledger. The other requests waited in the resident queue and all four returned the same complete new revision. Their pre-update counterpart returned the complete old revision.
+- The single-client trial waited 332.38 ms for the ledger and observed the complete new revision in 349.81 ms of client time. [Single-client data](../benchmarks/performance/results/watcher-sync-one-linux-x86_64.jsonl)
+- With watcher-driven publication on the same fixture, 116 requests returned the coherent old revision with a stale warning and four returned the new revision. The first client saw the change 4.07 seconds after the batch. Maximum observed ledger wait was 12.32 µs. The resident process consumed 2.41 CPU-seconds, including watcher model initialization and the polling queries.
+- Starting with an absent model cache left the old snapshot readable with a stale warning and emitted an indexing diagnostic. Restarting with the prepared model published the complete pending batch. [Recovery data](../benchmarks/performance/results/watcher-sync-recovery-linux-x86_64.jsonl)
 
-The explicit contention numbers contain an intentional delay. The experiment demonstrates how one ledger wait can delay other clients behind the single resident worker. It does not estimate ordinary contention frequency. Moving preparation and inference outside the exclusive lock could reduce writer hold when active, provided the final publication revalidates the prepared revisions. It would leave the independent query freshness cost. The experiment has no prepare-before-lock prototype. [Explicit overlap data](../benchmarks/performance/results/watcher-sync-four-linux-x86_64.jsonl) · [Watcher publication data](../benchmarks/performance/results/watcher-sync-watcher-linux-x86_64.jsonl)
+The explicit contention numbers contain an intentional delay. The experiment demonstrates how one ledger wait can delay other clients behind the single resident worker. It does not estimate ordinary contention frequency. [Explicit overlap data](../benchmarks/performance/results/watcher-sync-four-linux-x86_64.jsonl) · [Watcher publication data](../benchmarks/performance/results/watcher-sync-watcher-linux-x86_64.jsonl)
 
-## What remains
+## Single-file edits and sustained changes
 
-Add repeated edit bursts, continuous edits, and fault or retry observations. Expand the active update runs across modes and scopes with enough repeats for tail estimates. The unchanged and active samples inform [#47](https://github.com/rjtg/nunc-mens/issues/47) and [#49](https://github.com/rjtg/nunc-mens/issues/49). Test a short-lock prototype when available and measure it separately from the benchmark's induced wait.
+Four resident clients queried the same file during a single atomic replacement, 12 replacements in three bursts, and 24 replacements at 200 ms intervals. No query returned a partial source or reverted to an earlier generation after a completed query batch. The table measures from the final observed generation's write to its first returned result. The first watcher refresh incurred the model's cold startup.
+
+| Pattern | Bytes written | Generations observed | Successful watcher commits | Final generation lag | Resident CPU |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Single | 63 | 1 | 1 | 4.04 s | 2.31 s |
+| Bursts | 756 | 8, 12 | 2 | 1.36 s | 2.48 s |
+| Continuous | 1,512 | 21, 24 | 2 | 1.59 s | 2.59 s |
+
+Intermediate generations can be missed between watcher polls, indexing, and query samples. This is measured observation, not an assurance that every edit was queued or separately published. [Single-edit data](../benchmarks/performance/results/watcher-churn-single-linux-x86_64.jsonl.gz) · [Burst data](../benchmarks/performance/results/watcher-churn-bursts-linux-x86_64.jsonl.gz) · [Continuous-edit data](../benchmarks/performance/results/watcher-churn-continuous-linux-x86_64.jsonl.gz)
+
+## Implications for synchronization
+
+Adaptive batching can reduce repeated publication during churn. The watcher already publishes some intermediate states and skips others through its polling cadence. Use workload and lag measurements when tuning an explicit debounce and maximum delay. Moving snapshot preparation and inference outside the exclusive lock could reduce writer hold when active if the final publication revalidates the prepared revisions. It would leave the independent query freshness cost. The benchmark has no prepare-before-lock prototype. When [#47](https://github.com/rjtg/nunc-mens/issues/47) produces one, compare it with these fixtures. [#49](https://github.com/rjtg/nunc-mens/issues/49) can use the exact-file baseline to measure bounded hit validation separately.
+
+The active measurements are individual Linux trials with a small varied source fixture, artificial overlap for the explicit lock, and keyword readers. They do not establish active-update tail latency at 100,000 chunks or behavior on other filesystems. The idle matrix covers all three modes and filter scopes at every tested scale.

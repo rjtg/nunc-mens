@@ -1,3 +1,4 @@
+use crate::documents::{SourceChanges, SourceScope};
 use crate::index::{Index, ReadCache, Refresh};
 use crate::model::{MODEL, SharedModel};
 use crate::profile::{self, Stage, SyncKind};
@@ -14,7 +15,7 @@ use std::sync::{
     mpsc::{self, RecvTimeoutError},
 };
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const INTERVAL: Duration = Duration::from_secs(2);
 
@@ -100,36 +101,80 @@ pub(crate) fn during_capture(
     })
 }
 
+const QUIET: Duration = Duration::from_secs(2);
+const MAX_DELAY: Duration = Duration::from_secs(6);
+const BATCH_FILES: usize = 8;
+const BATCH_BYTES: u64 = 128 * 1024;
+
+#[derive(Default)]
+struct Schedule(Option<Batch>);
+
+struct Batch {
+    changes: SourceChanges,
+    first: Instant,
+    last: Instant,
+}
+
+impl Schedule {
+    fn ready(&mut self, now: Instant, changes: SourceChanges) -> bool {
+        if changes.files == 0 {
+            self.0 = None;
+            return false;
+        }
+        let batch = self.0.get_or_insert_with(|| Batch {
+            changes: changes.clone(),
+            first: now,
+            last: now,
+        });
+        if batch.changes != changes {
+            batch.changes = changes;
+            batch.last = now;
+        }
+        batch.changes.files >= BATCH_FILES
+            || batch.changes.bytes >= BATCH_BYTES
+            || now.duration_since(batch.last) >= QUIET
+            || now.duration_since(batch.first) >= MAX_DELAY
+    }
+
+    fn published(&mut self) {
+        self.0 = None;
+    }
+}
+
 fn watch(repo: &Repo, model: &SharedModel, scope: Scope<'_>, mut wait: impl FnMut() -> bool) {
-    let mut last_error = None;
+    let source_scope = match scope {
+        Scope::All => Some(SourceScope::Registered),
+        Scope::Source(path) => Some(SourceScope::Tree(path.to_path_buf())),
+        Scope::Journal => None,
+    };
+    let mut journal_error = None;
+    let mut source_error = None;
     let mut cache = ReadCache::default();
+    let mut schedule = Schedule::default();
     loop {
-        let result = {
-            let _session = profile::begin_sync(SyncKind::Watch);
-            refresh_if_needed(repo, model, &mut cache, scope)
-        };
-        match result {
-            Ok(Some(Refresh {
-                documents,
-                embedded,
-                deleted,
-                ..
-            })) => {
-                if documents + deleted > 0 || last_error.is_some() {
-                    eprintln!(
-                        "Indexed {documents} chunks ({embedded} embedded, {deleted} deleted)"
-                    );
+        if !matches!(scope, Scope::Source(_)) {
+            let _session = profile::begin_sync(SyncKind::Journal);
+            report(
+                "journal",
+                &mut journal_error,
+                Index::for_repo(repo).and_then(|index| index.recover_journal(Some(model))),
+            );
+        }
+        if let Some(selection) = &source_scope {
+            match repo.config() {
+                Ok(config) if config.sources.is_empty() && matches!(scope, Scope::All) => {
+                    schedule.published();
+                    source_error = None;
                 }
-                last_error = None;
-            }
-            Ok(None) => {
-                last_error = None;
-            }
-            Err(error) => {
-                let message = format!("{error:#}");
-                if last_error.as_ref() != Some(&message) {
-                    eprintln!("nunc: indexing pending: {message}");
-                    last_error = Some(message);
+                config => {
+                    let _session = profile::begin_sync(SyncKind::Watch);
+                    report(
+                        "sources",
+                        &mut source_error,
+                        config.and_then(|_| {
+                            refresh_sources(repo, model, &mut cache, &mut schedule, selection)
+                        }),
+                    );
                 }
             }
         }
@@ -139,34 +184,95 @@ fn watch(repo: &Repo, model: &SharedModel, scope: Scope<'_>, mut wait: impl FnMu
     }
 }
 
-fn refresh_if_needed(
+fn report(lane: &str, last_error: &mut Option<String>, result: Result<Refresh>) {
+    match result {
+        Ok(report) => {
+            if report.documents + report.deleted > 0 {
+                eprintln!(
+                    "Indexed {} chunks ({} embedded, {} deleted)",
+                    report.documents, report.embedded, report.deleted
+                );
+            }
+            *last_error = None;
+        }
+        Err(error) => {
+            let message = format!("{error:#}");
+            if last_error.as_ref() != Some(&message) {
+                eprintln!("nunc: indexing pending: {message} ({lane})");
+                *last_error = Some(message);
+            }
+        }
+    }
+}
+
+fn refresh_sources(
     repo: &Repo,
     model: &SharedModel,
     cache: &mut ReadCache,
-    scope: Scope<'_>,
-) -> Result<Option<Refresh>> {
+    schedule: &mut Schedule,
+    selection: &SourceScope,
+) -> Result<Refresh> {
     let index = Index::for_repo(repo)?;
-    let source = match scope {
-        Scope::All => None,
-        Scope::Source(path) => Some(path),
-        Scope::Journal => {
-            let report = index.recover_journal(Some(model))?;
-            return Ok((report.documents + report.deleted > 0).then_some(report));
+    let changes = profile::measure(Stage::WatchProbe, || {
+        index.source_watch_changes(MODEL, selection, cache)
+    })?;
+    let result = match changes {
+        // An older projection may require a full refresh to migrate existing rows.
+        None if matches!(selection, SourceScope::Registered) => {
+            model.with(repo, |model| index.refresh(model, false))
+        }
+        None => model.with(repo, |model| index.refresh_sources(model, selection)),
+        Some(changes) => {
+            let immediate = changes.files > 0 && profile::ablation("NUNC_PROFILE_WATCH_IMMEDIATE");
+            if !schedule.ready(Instant::now(), changes) && !immediate {
+                return Ok(Refresh::default());
+            }
+            model.with(repo, |model| index.refresh_sources(model, selection))
         }
     };
-    // Missing and legacy indexes use the usual reconciliation path, as do probe
-    // errors. Refresh retains responsibility for migrations and diagnostics.
-    let current = profile::measure(Stage::WatchProbe, || match source {
-        Some(scope) => index.scoped_watch_is_current(MODEL, scope, cache),
-        None => index.watch_is_current(MODEL, cache),
-    });
-    if current.unwrap_or(false) {
-        return Ok(None);
+    if result.is_ok() {
+        schedule.published();
     }
-    model
-        .with(repo, |model| match source {
-            Some(scope) => index.refresh_scoped(model, scope),
-            None => index.refresh(model, false),
-        })
-        .map(Some)
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn changes(files: usize, bytes: u64) -> SourceChanges {
+        let mut changes = SourceChanges::default();
+        changes.files = files;
+        changes.bytes = bytes;
+        changes
+    }
+
+    #[test]
+    fn small_batches_wait_for_quiet_and_continuous_edits_have_a_deadline() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        assert!(!schedule.ready(now, changes(1, 10)));
+        assert!(!schedule.ready(now + Duration::from_secs(1), changes(1, 11)));
+        assert!(!schedule.ready(now + Duration::from_secs(2), changes(1, 12)));
+        assert!(schedule.ready(now + Duration::from_secs(4), changes(1, 12)));
+        schedule.published();
+        for elapsed in 0..MAX_DELAY.as_secs() {
+            assert!(!schedule.ready(now + Duration::from_secs(elapsed), changes(1, elapsed)));
+        }
+        assert!(schedule.ready(now + MAX_DELAY, changes(1, 100)));
+        assert!(schedule.ready(now + MAX_DELAY + QUIET, changes(1, 200)));
+        schedule.published();
+        assert!(!schedule.ready(now + MAX_DELAY + QUIET, changes(1, 200)));
+    }
+
+    #[test]
+    fn size_and_file_thresholds_publish_without_waiting_and_empty_observations_reset_age() {
+        let now = Instant::now();
+        let mut schedule = Schedule::default();
+        assert!(schedule.ready(now, changes(BATCH_FILES, 0)));
+        assert!(!schedule.ready(now + QUIET, changes(0, 0)));
+        assert!(schedule.ready(now + QUIET, changes(1, BATCH_BYTES)));
+        assert!(!schedule.ready(now + MAX_DELAY, changes(0, 0)));
+        assert!(!schedule.ready(now + MAX_DELAY + QUIET, changes(1, 1)));
+    }
 }

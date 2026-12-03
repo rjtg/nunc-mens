@@ -58,11 +58,11 @@ nunc watch
 nunc watch --source docs/decisions
 ```
 
-The foreground process performs an initial reconciliation and then checks local inputs every two seconds after each pass. It works with stdin redirected and reports status on stderr. Ctrl-C and SIGTERM request shutdown after the current pass. The watcher uses the cached embedding model and retries temporary failures on later passes. Use `nunc reindex` for an immediate reconciliation or to prepare an older or keyword-only index for scoped watching.
+The foreground process checks local inputs at startup and then every two seconds after each pass. It works with stdin redirected and reports status on stderr. Ctrl-C and SIGTERM request shutdown after the current pass. Journal recovery and source publication run as separate passes. Errors in one pass leave the other eligible to run. A repository with no registered sources runs journal recovery alone. Use `nunc reindex` to upgrade a keyword-only projection to semantic or reconcile a changed source registry after removing its last path.
 
 The default watcher reconciles registered sources and the local journal. `--source` scopes changes and deletions to the selected repository-relative file or directory and leaves other rows as they were. It accepts a registered path that is temporarily absent, such as a directory removed by a branch switch. A scoped watcher can initialize a partial index. Search may report stale inputs elsewhere until a full-scope reindex or watcher catches up. `watch` retains the source registration.
 
-Edits between checks are coalesced and changes become visible after a successful pass. Atomic editor saves, renames, and branch switches are discovered from the current filesystem and Git state. A file modified during a read is retried on a later pass. A move out of a watched tree removes the old result from that scope. Use a successful manual `nunc reindex` to guarantee reconciliation before a subsequent search.
+Source edits between checks are coalesced. The current scheduler submits a small batch after two seconds without an observed change or after six seconds from the first observed change. Eight pending files or an estimated 128 KiB of affected file bodies submit a batch immediately. The deadlines govern submission after observation. Filesystem scans, an active publication and inference can add latency. Atomic saves, renames, deletions, and branch switches are discovered through the manifest and current Git state. An unsuccessful publication leaves the edits pending. Use `nunc sync` for immediate scoped publication before a subsequent search.
 
 ## Publish registered sources
 
@@ -417,7 +417,7 @@ The audit detects wrong model metadata, mismatches between indexed text and its 
 
 ## Read-after-write across processes
 
-Use `nunc log` or a `nunc write` that reports `Saved` when a caller needs a durable Markdown receipt. The receipt includes the new entry UUID. Follow it with a successful `nunc reindex` in the same checkout before starting a semantic search that must consider that entry. Normal ranking, filters, archive state, and the result limit still apply. The running watcher can catch up automatically, and a search may warn about a stale snapshot while it does.
+Use `nunc log` or a `nunc write` that reports `Saved` when a caller needs a durable Markdown receipt. The receipt includes the new entry UUID. On an initialized semantic projection, a successful inline publication makes that entry eligible for the next search. If indexing is pending, recover the journal with `nunc sync --journal` or let the watcher catch up. Use `nunc reindex` when first preparing a semantic projection. Normal ranking, filters, archive state, and the result limit still govern the results.
 
 A FIFO receipt reports that the client wrote its frame. Wait until the server publishes the Markdown or confirms the saved entry before reindexing for read-after-write visibility. After a stopped server, direct capture still works via `nunc log` or the direct fallback in `nunc write`.
 

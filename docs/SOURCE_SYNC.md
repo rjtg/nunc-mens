@@ -25,8 +25,7 @@ Consolidation and bounded Git imports use journal recovery after writing their d
 
 ## Next stages
 
-- Use journal recovery as an independent lane in unscoped watching. Keep model-free capture and recoverable pending entries independent of external scheduling.
-- Keep external-source detection and scheduling separate from publication. Prototype a bounded polling scheduler with a quiet interval, maximum age of pending edits, and count and byte thresholds. Aggregate repeated edits by path. Use the existing manifest discovery to catch missing paths, renames, Git eligibility changes and missed polls. Clear pending work after successful publication. An empty source registry requires no external-source watcher.
+- Verify the default scheduler across large fixtures and compare threshold choices. Journal recovery and source scheduling run as separate passes. The source pass compares the durable projection with current paths and metadata, using one fingerprint for the outstanding paths and their observed revisions. Repeated edits reset the quiet interval and keep the first observation time. The scheduler clears an outstanding batch after publication or after the paths match the index again. The current thresholds are two seconds quiet, six seconds maximum pending age, eight files and 128 KiB estimated by file sizes.
 - Add a resident search policy for reading the latest published external snapshot. Preserve the existing journal visibility rules and explicit freshness diagnostics. Measure optional hit-only checks separately from publication. [Freshness and hook issue](https://github.com/rjtg/nunc-mens/issues/49)
 - Compare thresholds on the existing benchmark fixtures across scales, idle polls, sustained edits and overlapping search. Record freshness lag and p50/p95/p99 as well as model time, lock wait and hold, and embeddings computed. Use the results to choose defaults. [Scale harness](../benchmarks/performance/README.md)
 
@@ -43,3 +42,18 @@ Three paired trials compared the released 0.3.1 watcher with staged publication 
 | Whole watcher cycle | 7,911.62 ms | 7,192.32 ms |
 
 This comparison isolates one scope on one host. It measures the lock reduction during an inference-heavy update. The adaptive scheduler and latency across larger corpora need separate trials. [Raw measurements](../benchmarks/performance/results/source-scoped-linux-x86_64.jsonl)
+
+## Adaptive watcher trials
+
+The profiling build ran 48 source replacements at 200 ms intervals while four keyword clients queried the changed file. On the varied 419-chunk fixture, immediate submission published four revisions. Adaptive submission published one. It reduced the number of embedded chunks from four to one. The final revision appeared 0.73 seconds after the last edit with immediate submission and 0.71 seconds with adaptive submission. Both single runs served 316 requests. Their p95 client latencies were 42.35 ms and 41.08 ms, respectively. Intermediate revisions may be coalesced under the adaptive policy. [Reproduction and raw measurements](../benchmarks/performance/README.md#adaptive-watcher-trials)
+
+The same sustained workload used the scale fixtures below. Each row is a single run with the adaptive policy. Client latencies are in milliseconds. Final visibility is elapsed seconds from writing the final revision to the first response containing it.
+
+| Chunks | Queries | Client p50 | p95 | p99 | Final visibility | Source commits |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 236 | 52.67 | 75.67 | 80.74 | 0.66 s | 1 |
+| 10,000 | 104 | 278.71 | 444.71 | 453.96 | 4.02 s | 2 |
+| 50,000 | 28 | 1,457.54 | 2,339.54 | 2,451.94 | 3.49 s | 1 |
+| 100,000 | 16 | 3,259.60 | 5,303.26 | 5,303.26 | 5.28 s | 1 |
+
+Every trial validated the observed generations and completed with the final revision visible. Each commit embedded one changed chunk. At 100,000 chunks, the publication cycle took 6.22 seconds, including model startup and source discovery. The ledger lock wait was 71.09 ms and the hold was 87.30 ms. The raw records also include index-lock timings, query counts, phase windows, and client startup cost. The 100,000-chunk p95 and p99 are the observed maximum. These trials support having a batching window for sustained edits. A broader threshold sweep and a repeat of the large-scale latency measurements would characterize the trade-off more precisely. [100,000-chunk run](../benchmarks/performance/results/adaptive-sustained-100000-linux-x86_64.jsonl.gz)

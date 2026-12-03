@@ -79,7 +79,8 @@ def compare(args, emit):
             ]
             if bool(sync) != (label == "watch"):
                 raise ValueError("watcher records do not match the selected condition")
-            if any(event["kind"] != "watch" or "sync_prepare" in event["stages_ns"] for event in sync):
+            if any(event["kind"] not in ("watch", "journal")
+                   or "sync_commit" in event["stages_ns"] for event in sync):
                 raise ValueError("watcher refreshed the unchanged fixture")
             for event in sync:
                 emit({"record": "sync", "condition": label, "mode": mode, **event})

@@ -339,3 +339,11 @@ In an isolated Git repository with a semantic index, an edit to a saved note and
 The isolated development journal returned the new recovery decision immediately after `log`. A separate warning identified stale inputs. `sync --journal --json` removed 11 obsolete index chunks without embedding anything, and the same query then returned the decision without a warning.
 
 Offline CLI tests verified fresh journal-only initialization, repeatable no-change recovery, watcher-driven deletion, and cleanup of a restored tombstoned file. A separate test verified that Git capture and consolidation both published their journal records while a source edit stayed pending. Formatting, both Clippy configurations, 99 enabled tests in each Rust suite, and 13 Python checks passed. [Recovery commands](CLI.md#recover-journal-changes)
+
+## Adaptive default watcher
+
+An isolated repository initialized an offline journal with `nunc sync --journal --json`, then saved the scheduler decision with `nunc log`. A keyword search returned the saved UUID immediately. In the profiling integration test, the default watcher for an empty source registry emitted journal profiles only. Another test recovered an edited note while model-backed source publication remained pending.
+
+During 48 sustained replacements of one file in the varied 419-chunk fixture, four concurrent keyword clients observed the final revision. Adaptive submission published and embedded once. Immediate submission published and embedded four times. The recorded final visibility lag was 0.71 seconds and 0.73 seconds respectively. All four scale fixtures reached their final source generation. The 100,000-chunk run measured 5.28 seconds of final visibility lag and 87.30 ms of ledger hold in the publication cycle. Its 16 query samples provide coarse tail estimates. [Scheduler trials](SOURCE_SYNC.md#adaptive-watcher-trials)
+
+Formatting and both Clippy configurations passed. The default and profiling suites passed 102 and 103 tests respectively. Two real-model watcher tests passed, including branch switches, restarts, and a source update while a corrupted journal entry prevented recovery. All 13 Python checks passed.

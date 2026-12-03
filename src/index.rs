@@ -1,6 +1,6 @@
 use crate::chunk::{self, Chunk, Strategy};
 use crate::documents::{
-    Document, InputManifest, Kind, MatchedChunk, Provenance, Snapshot, SourceScope,
+    Document, InputManifest, Kind, MatchedChunk, Provenance, Snapshot, SourceChanges, SourceScope,
 };
 use crate::entries::{Commit, EntryKind, UserMetadata};
 use crate::fs::{effective_uid, lockfile, private_dir, sync_dir};
@@ -201,6 +201,7 @@ impl<'a> Index<'a> {
         self.refresh_mode(&mut KeywordLayout, full, true, progress)
     }
 
+    #[cfg(test)]
     pub(crate) fn refresh_scoped(
         &self,
         embedder: &mut impl Embedder,
@@ -209,48 +210,40 @@ impl<'a> Index<'a> {
         self.refresh_sources(embedder, &SourceScope::Tree(scope.to_path_buf()))
     }
 
-    pub(crate) fn scoped_watch_is_current(
+    pub(crate) fn source_watch_changes(
+        &self,
+        model: Model,
+        scope: &SourceScope,
+        cache: &mut ReadCache,
+    ) -> Result<Option<SourceChanges>> {
+        let config = scope.config(self.repo)?;
+        let Some(reader) = self.read_mode(model, false, false, cache)? else {
+            return Ok(None);
+        };
+        if !reader.has_entry_metadata
+            || !has_keyword_schema(&reader.conn)?
+            || (!config.sources.is_empty() && !semantic_ready(&reader.conn)?)
+        {
+            return Ok(None);
+        }
+        let manifest = reader.input_manifest()?;
+        drop(reader);
+        match manifest {
+            Some(manifest) => manifest.source_changes(self.repo, scope),
+            None => Ok(None),
+        }
+    }
+
+    #[cfg(test)]
+    fn scoped_watch_is_current(
         &self,
         model: Model,
         scope: &Path,
         cache: &mut ReadCache,
     ) -> Result<bool> {
-        let _guard = Guard::acquire(self.repo, false)?;
-        let Some(reader) = self.read_mode(model, true, true, cache)? else {
-            return Ok(false);
-        };
-        if !reader.has_entry_metadata {
-            return Ok(false);
-        }
-        let manifest = reader.input_manifest()?;
-        drop(reader);
-        match manifest {
-            Some(manifest) => manifest.scope_is_current(self.repo, scope),
-            None => Ok(false),
-        }
-    }
-
-    pub(crate) fn watch_is_current(&self, model: Model, cache: &mut ReadCache) -> Result<bool> {
-        let guard = Guard::acquire(self.repo, false)?;
-        let Some(reader) = self.read_mode(model, true, true, cache)? else {
-            return Ok(false);
-        };
-        if !reader.has_entry_metadata {
-            return Ok(false);
-        }
-        let indexed = reader.freshness()?;
-        drop(reader);
-        let Some(indexed) = indexed else {
-            return Ok(false);
-        };
-        for id in guard.forgotten_ids() {
-            match crate::entries::path(self.repo, id).symlink_metadata() {
-                Ok(_) => return Ok(false),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error).context("inspect forgotten entry pending cleanup"),
-            }
-        }
-        crate::documents::stamps_match(self.repo, &guard.ledger, &indexed)
+        Ok(self
+            .source_watch_changes(model, &SourceScope::Tree(scope.to_path_buf()), cache)?
+            .is_some_and(|changes| changes.files == 0))
     }
 
     fn refresh_mode(
@@ -1481,7 +1474,11 @@ mod tests {
             .replace("author: first\n", "author: second\n")
             .replace("status: active\n", "");
         fs::write(&receipt.path, yaml)?;
-        assert!(!index.watch_is_current(MODEL, &mut ReadCache::default())?);
+        let manifest = index
+            .read(MODEL)?
+            .context("missing index")?
+            .input_manifest()?;
+        assert!(Snapshot::read_journal_scope(&repo, None, manifest)?.is_some());
         assert_eq!(index.refresh(&mut model, false)?.embedded, 0);
         let reader = index.read(MODEL)?.context("missing test index")?;
         assert_eq!(
@@ -1505,7 +1502,7 @@ mod tests {
     }
 
     #[test]
-    fn watcher_skips_current_index_and_detects_input_drift() -> Result<()> {
+    fn registered_source_probe_detects_replacements_and_deletions() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("repo");
         fs::create_dir(&root)?;
@@ -1518,37 +1515,45 @@ mod tests {
             dir: temp.path().join("state"),
         };
         let mut cache = ReadCache::default();
-        assert!(!index.watch_is_current(MODEL, &mut cache)?);
+        let selection = SourceScope::Registered;
+        assert!(
+            index
+                .source_watch_changes(MODEL, &selection, &mut cache)?
+                .is_none()
+        );
         let mut model = Mock::default();
         index.refresh(&mut model, true)?;
-        assert!(index.watch_is_current(MODEL, &mut cache)?);
+        assert_eq!(
+            index
+                .source_watch_changes(MODEL, &selection, &mut cache)?
+                .context("missing observations")?
+                .files,
+            0
+        );
 
         let replacement = root.join("replacement");
         fs::write(&replacement, "changed source")?;
         fs::rename(replacement, &path)?;
-        assert!(!index.watch_is_current(MODEL, &mut cache)?);
-        index.refresh(&mut model, false)?;
-        assert!(index.watch_is_current(MODEL, &mut cache)?);
+        let changed = index
+            .source_watch_changes(MODEL, &selection, &mut cache)?
+            .context("missing replacement")?;
+        assert_eq!((changed.files, changed.bytes), (1, 14));
+        index.refresh_sources(&mut model, &selection)?;
 
         fs::remove_file(path)?;
-        assert!(!index.watch_is_current(MODEL, &mut cache)?);
-        index.refresh(&mut model, false)?;
-        assert!(index.watch_is_current(MODEL, &mut cache)?);
-
-        let receipt = entries::persist(&repo, "new memory", ContextFields::default())?;
-        assert!(!index.watch_is_current(MODEL, &mut cache)?);
-        let original = fs::read(&receipt.path)?;
-        let mut guard = Guard::acquire(&repo, true)?;
-        let plan = guard.ledger.forget_plan(&repo, &[receipt.id])?;
-        guard.forget(&plan)?;
-        drop(guard);
-        index.refresh(&mut model, false)?;
-        assert!(index.watch_is_current(MODEL, &mut cache)?);
-
-        fs::write(&receipt.path, original)?;
-        assert!(!index.watch_is_current(MODEL, &mut cache)?);
-        index.refresh(&mut model, false)?;
-        assert!(!receipt.path.exists());
+        let deleted = index
+            .source_watch_changes(MODEL, &selection, &mut cache)?
+            .context("missing deletion")?;
+        assert_eq!((deleted.files, deleted.bytes), (1, 14));
+        assert_ne!(changed, deleted);
+        assert_eq!(index.refresh_sources(&mut model, &selection)?.deleted, 1);
+        assert_eq!(
+            index
+                .source_watch_changes(MODEL, &selection, &mut cache)?
+                .context("missing observations")?
+                .files,
+            0
+        );
         Ok(())
     }
 

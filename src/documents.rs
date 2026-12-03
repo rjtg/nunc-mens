@@ -134,7 +134,15 @@ pub(crate) struct Snapshot {
     pub affected_parents: Option<BTreeSet<String>>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SourceChanges {
+    pub files: usize,
+    pub bytes: u64,
+    digest: [u8; 32],
+}
+
 pub(crate) enum SourceScope {
+    Registered,
     Tree(PathBuf),
     Files(BTreeSet<PathBuf>),
 }
@@ -218,6 +226,7 @@ impl SourceScope {
             Ok(())
         };
         match self {
+            Self::Registered => (),
             Self::Tree(root) => require_registered(root)?,
             Self::Files(paths) => {
                 for path in paths {
@@ -230,6 +239,7 @@ impl SourceScope {
 
     fn includes(&self, path: &Path) -> bool {
         match self {
+            Self::Registered => true,
             Self::Tree(root) => path.starts_with(root),
             Self::Files(paths) => paths.contains(path),
         }
@@ -237,6 +247,7 @@ impl SourceScope {
 
     fn discover(&self, repo: &Repo) -> Result<BTreeSet<PathBuf>> {
         match self {
+            Self::Registered => source_files(repo, &repo.config()?.sources),
             Self::Tree(root) => source_files(repo, std::slice::from_ref(root)),
             Self::Files(paths) => {
                 let mut present = Vec::new();
@@ -626,30 +637,52 @@ impl InputManifest {
             && journal(self).eq(journal(other))
     }
 
-    pub(crate) fn scope_is_current(&self, repo: &Repo, scope: &Path) -> Result<bool> {
-        let config = scoped_config(repo, scope)?;
+    pub(crate) fn source_changes(
+        &self,
+        repo: &Repo,
+        selection: &SourceScope,
+    ) -> Result<Option<SourceChanges>> {
+        let config = selection.config(repo)?;
         if self.basis != format!("{:x}", configuration_digest(&config)?.finalize()) {
-            return Ok(false);
+            return Ok(None);
         }
-        let paths = source_files(repo, &[scope.to_path_buf()])?;
-        if self
+        let paths = selection.discover(repo)?;
+        let mut changes = SourceChanges::default();
+        let mut digest = Sha256::new();
+        let mut record = |path: &Path,
+                          observed: Option<&SourceStamp>,
+                          previous: Option<&SourceStamp>|
+         -> Result<()> {
+            changes.files += 1;
+            changes.bytes = changes
+                .bytes
+                .saturating_add(observed.or(previous).map_or(0, |stamp| stamp.fields[2]));
+            digest.update(serde_json::to_vec(&(path, observed))?);
+            Ok(())
+        };
+        for (path, previous) in self
             .files
-            .keys()
-            .any(|p| p.starts_with(scope) && !paths.contains(p))
+            .iter()
+            .filter(|(path, _)| selection.includes(path) && !paths.contains(*path))
         {
-            return Ok(false);
+            record(path, None, previous.stamp.as_ref())?;
         }
-        let mut sources = Sources::open(repo)?;
-        for path in paths {
-            let observed = sources
-                .file(&path)?
-                .map(|file| file.metadata().map(|meta| stamp(&meta)))
-                .transpose()?;
-            if !same_source_stamp(self.files.get(&path), &observed) {
-                return Ok(false);
+        if !paths.is_empty() {
+            let mut sources = Sources::open(repo)?;
+            for path in paths {
+                let observed = source_stamp(sources.file(&path)?.as_ref())?;
+                let previous = self.files.get(&path);
+                if !same_source_stamp(previous, &observed) {
+                    record(
+                        &path,
+                        observed.as_ref(),
+                        previous.and_then(|state| state.stamp.as_ref()),
+                    )?;
+                }
             }
         }
-        Ok(true)
+        changes.digest = digest.finalize().into();
+        Ok(Some(changes))
     }
 }
 
@@ -828,13 +861,6 @@ pub(crate) fn snapshot_is_current(
         return Ok(unchanged && sources_match);
     }
     Ok(Snapshot::read(repo)?.digest == digest)
-}
-
-pub(crate) fn stamps_match(repo: &Repo, ledger: &Ledger, indexed: &str) -> Result<bool> {
-    Ok(InputObservations::read(repo, ledger)?
-        .fingerprint
-        .as_deref()
-        == Some(indexed))
 }
 
 pub(crate) fn reference_source(repo: &Repo, path: &Path) -> Result<Option<Document>> {

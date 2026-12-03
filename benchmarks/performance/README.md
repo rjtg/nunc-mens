@@ -205,3 +205,27 @@ python3 -B -m benchmarks.performance.compare_scoped \
 ```
 
 The runner rejects identical executables and verifies byte-identical keyword search output within each pair. [Results](../../docs/SOURCE_SYNC.md#scoped-watcher-comparison)
+
+## Adaptive watcher trials
+
+Use the profiling build and the prepared model cache. The sustained case writes
+48 revisions at 200 ms intervals while resident clients query the indexed file.
+Add `--immediate` to publish on the first observation with otherwise identical
+code and input. Omit `--chunks` for the varied 419-chunk source fixture.
+
+```sh
+python3 -B -m benchmarks.performance.compare_churn \
+  --nunc target/release/nunc --model-cache "$NUNC_MODEL_CACHE_DIR" \
+  --pattern sustained --output "$scratch/adaptive.jsonl"
+python3 -B -m benchmarks.performance.compare_churn \
+  --nunc target/release/nunc --model-cache "$NUNC_MODEL_CACHE_DIR" \
+  --pattern sustained --immediate --output "$scratch/immediate.jsonl"
+python3 -B -m benchmarks.performance.compare_churn \
+  --nunc target/release/nunc --model-cache "$NUNC_MODEL_CACHE_DIR" \
+  --pattern sustained --chunks 1000 --output "$scratch/scale-1000.jsonl"
+```
+
+The runner validates chunk count, each returned source generation and the final
+published revision. Its records include client latency, source publication
+counts, edit-to-search times, and lock stages. Journal profiles use a separate
+kind from the source watcher profiles.

@@ -9,6 +9,7 @@ import tempfile
 import time
 
 from benchmarks.performance.compare_sync import prepare, SYNC_PREFIX
+from benchmarks.performance.generate import generate
 from benchmarks.performance.resident import resident
 from benchmarks.performance.run import environment
 from benchmarks.process import measure_command
@@ -18,6 +19,7 @@ PATTERNS = {
     "single": (1, 0.0, 0),
     "bursts": (12, .03, 4),
     "continuous": (24, .20, 0),
+    "sustained": (48, .20, 0),
 }
 
 
@@ -43,7 +45,11 @@ def edit(repo, source, pattern):
 
 def run_trial(args, temp, emit):
     repo = temp / "repo"
-    target = prepare(repo) / "shared.md"
+    if args.chunks is None:
+        target = prepare(repo) / "shared.md"
+    else:
+        generate(repo, args.chunks - 1, False)
+        target = repo / "docs" / "shared.md"
     replace_source(repo, target, 0)
     env = {
         **os.environ,
@@ -54,9 +60,14 @@ def run_trial(args, temp, emit):
     }
     env.pop("NUNC_PROFILE_NO_WATCH", None)
     env.pop("NUNC_PROFILE_NO_FRESHNESS", None)
+    env.pop("NUNC_PROFILE_WATCH_IMMEDIATE", None)
+    if args.immediate:
+        env["NUNC_PROFILE_WATCH_IMMEDIATE"] = "1"
     index, _, start_cost = measure_command(
         [args.nunc, "reindex", "--source", "docs", "--no-progress"], repo, env
     )
+    if args.chunks is not None and not index.startswith(f"Indexed {args.chunks} chunks ".encode()):
+        raise ValueError(f"unexpected fixture chunk count: {index.decode().strip()}")
     emit({"record": "index", "summary": index.decode().strip(), **start_cost})
     max_generation = PATTERNS[args.pattern][0]
     command = [
@@ -86,7 +97,7 @@ def run_trial(args, temp, emit):
         if initial["generation"] != 0 or initial["has_warning"]:
             raise ValueError("initial fixture is not current")
         observations = []
-        deadline = time.monotonic() + 40
+        deadline = time.monotonic() + 60
         floor = 0
         with ThreadPoolExecutor(max_workers=args.clients + 1) as pool:
             writer = pool.submit(edit, repo, target, args.pattern)
@@ -126,6 +137,7 @@ def run_trial(args, temp, emit):
         "stages_ns_in_service_order": [timing for timing, _ in profiles],
         "server_peak_rss_kib": server.peak_rss_kib,
         "server_cpu_seconds": server.cpu_seconds,
+        "publication_reports": [line.decode() for line in server.lines if line.startswith(b"Indexed ")],
     })
 
 
@@ -134,8 +146,12 @@ def main():
     for name in ("model-cache", "nunc", "output"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--pattern", choices=PATTERNS, required=True)
+    parser.add_argument("--chunks", type=int, help="use a flat one-chunk-per-file scale fixture")
+    parser.add_argument("--immediate", action="store_true", help="use the profiling build's immediate watcher ablation")
     parser.add_argument("--clients", type=int, default=4, choices=range(1, 9))
     args = parser.parse_args()
+    if args.chunks is not None and args.chunks < 2:
+        parser.error("--chunks must be at least 2")
     args.model_cache = args.model_cache.resolve()
     args.nunc = args.nunc.resolve()
     with tempfile.TemporaryDirectory(prefix="nunc-churn-") as directory:
@@ -144,6 +160,7 @@ def main():
                 print(json.dumps(row), file=file, flush=True)
 
             emit({"record": "metadata", "pattern": args.pattern, "clients": args.clients,
+                  "requested_chunks": args.chunks, "immediate": args.immediate,
                   **environment()})
             run_trial(args, Path(directory), emit)
 

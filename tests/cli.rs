@@ -1143,6 +1143,75 @@ fn git_capture_and_consolidation_publish_journal_changes_only() -> Result<()> {
 }
 
 #[test]
+fn default_watcher_recovers_the_journal_when_source_inference_is_unavailable() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let source = fixture.repo.join("reference.md");
+    fs::write(&source, "PublishedReference")?;
+    let id = fixture.log_id("OriginalJournal")?;
+    fixture.run(&["reindex", "--source", "reference.md", "--keyword-only"])?;
+    let path = fixture.local().join("entries").join(format!("{id}.md"));
+    let original = fs::read_to_string(&path)?;
+    fs::write(
+        &path,
+        original.replace("OriginalJournal", "RecoveredJournal"),
+    )?;
+    fs::write(source, "PendingReference")?;
+    let stderr = fixture._dir.path().join("watch.stderr");
+    let mut watch = Server(
+        fixture
+            .nunc(&["watch"])
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&stderr)?)
+            .spawn()?,
+    );
+    let query = |text| fixture.json(&["search", "--mode", "keyword", "--json", text]);
+    eventually(|| {
+        Ok(query("RecoveredJournal")?["results"][0]["id"] == id
+            && fs::read_to_string(&stderr)?.contains("indexing pending: model unavailable"))
+    })?;
+    assert_eq!(
+        query("PublishedReference")?["results"][0]["path"],
+        "reference.md"
+    );
+    assert_eq!(query("PendingReference")?["results"], serde_json::json!([]));
+    watch.stop()?;
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "search-profile")]
+fn watcher_with_an_empty_source_registry_runs_only_journal_recovery() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let id = fixture.log_id("JournalOnlyWatcher")?;
+    let stderr = fixture._dir.path().join("watch.stderr");
+    let mut watch = Server(
+        fixture
+            .nunc(&["watch"])
+            .env("NUNC_SEARCH_PROFILE", "1")
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&stderr)?)
+            .spawn()?,
+    );
+    eventually(|| {
+        let output = fixture
+            .nunc(&["search", "--mode", "keyword", "--ids", "JournalOnlyWatcher"])
+            .output()?;
+        Ok(String::from_utf8_lossy(&output.stdout).trim() == id
+            && fs::read_to_string(&stderr)?.contains("nunc-sync "))
+    })?;
+    watch.stop()?;
+    let lines = fs::read_to_string(stderr)?;
+    let kinds = lines
+        .lines()
+        .filter_map(|line| line.strip_prefix("nunc-sync "))
+        .map(serde_json::from_str::<Value>)
+        .collect::<serde_json::Result<Vec<_>>>()?;
+    assert!(!kinds.is_empty());
+    assert!(kinds.iter().all(|profile| profile["kind"] == "journal"));
+    Ok(())
+}
+
+#[test]
 fn sync_validates_selection_before_loading_the_model() -> Result<()> {
     let fixture = Fixture::new()?;
     fs::create_dir(fixture.repo.join("docs"))?;
@@ -1362,6 +1431,17 @@ fn real_foreground_watch_reconciles_scopes_and_branch_switches() -> Result<()> {
         "ForgetMarker",
     ])?;
     assert_eq!(raw["results"], serde_json::json!([]));
+    fs::write(
+        fixture.local().join("entries").join(format!("{kept}.md")),
+        "invalid journal header",
+    )?;
+    fs::write(outside.join("outside.md"), "SourceSurvivesJournalFailure")?;
+    eventually(|| {
+        Ok(
+            sites("SourceSurvivesJournalFailure")? == ["docs/focused/outside.md"]
+                && fs::read_to_string(&stderr)?.contains("missing front matter"),
+        )
+    })?;
     all.stop()?;
     assert!(fs::read(&stdout)?.is_empty());
     Ok(())

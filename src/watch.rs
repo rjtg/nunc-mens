@@ -76,9 +76,10 @@ pub(crate) fn foreground(repo: &Repo, source: Option<&Path>, journal: bool) -> R
 pub(crate) fn during_capture(
     repo: &Repo,
     model: &SharedModel,
+    enabled: bool,
     capture: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    if profile::ablation("NUNC_PROFILE_NO_WATCH") {
+    if !enabled || profile::ablation("NUNC_PROFILE_NO_WATCH") {
         return capture();
     }
     thread::scope(|scope| {

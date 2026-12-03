@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import time
 
 from benchmarks.performance.resident import resident
@@ -42,9 +43,12 @@ def compare(args, emit):
     cases = json.loads((args.repo / "queries.json").read_text(encoding="utf-8"))
     references = {}
     full = full_freshness_args(args.nunc)
-    conditions = [(label, ablation, full) for label, ablation in CONDITIONS]
+    has_no_watcher = b"--no-watcher" in subprocess.check_output([args.nunc, "serve", "--help"])
+    conditions = [(label, ablation, full, ()) for label, ablation in CONDITIONS]
     if full:
-        conditions.append(("published-snapshot", {"NUNC_PROFILE_NO_WATCH": "1"}, ()))
+        ablation = {} if has_no_watcher else {"NUNC_PROFILE_NO_WATCH": "1"}
+        serve_args = ("--no-watcher",) if has_no_watcher else ()
+        conditions.append(("published-snapshot", ablation, (), serve_args))
     for mode in args.mode:
         probes = [
             case for case in cases
@@ -53,9 +57,9 @@ def compare(args, emit):
         probes = probes[:args.topics * len(args.scope)]
         if len(probes) != args.topics * len(args.scope):
             raise ValueError("query fixture lacks requested topics or scopes")
-        for label, ablation, freshness in conditions:
+        for label, ablation, freshness, serve_args in conditions:
             rows = []
-            with resident(args.nunc, args.repo, {**env, **ablation}) as server:
+            with resident(args.nunc, args.repo, {**env, **ablation}, serve_args) as server:
                 for index, case in enumerate(probes):
                     # Give each scope a distinct exact key despite shared fixture queries.
                     query = {**case, "query": case["query"] + " " * index}
@@ -97,6 +101,7 @@ def compare(args, emit):
                 emit({"record": "sync", "condition": label, "mode": mode, **event})
             emit({
                 "record": "server", "condition": label, "mode": mode,
+                "serve_args": serve_args,
                 "startup_seconds": server.startup_seconds, "peak_rss_kib": server.peak_rss_kib,
                 "cpu_seconds": server.cpu_seconds,
             })

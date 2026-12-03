@@ -142,7 +142,8 @@ optional bypass switches require `NUNC_SEARCH_PROFILE=1` and a build compiled
 with `search-profile`. Use the no-freshness experiment only with an unchanged
 fixture. When the binary supports `--freshness`, the historic conditions request
 `full` explicitly. A fourth condition disables the watcher and uses the
-production resident default without the profiling bypass.
+production resident freshness default. On 0.3.2 or newer it uses
+`serve --no-watcher`.
 
 [Observed results and remaining experiments](../../docs/BENCHMARK_WATCHER.md)
 
@@ -157,6 +158,12 @@ with the same path flags as the source fixture.
 ```
 
 ## Source publication and queued readers
+
+Add `--no-watcher --mode semantic` or `--no-watcher --mode hybrid` to an
+explicit publication trial to measure the production server mode. Use
+`--exact-file` to restrict the probe to the edited file. The runner checks
+that each result came from a complete revision and that the server emitted
+no background indexing profile.
 
 This runner constructs its own Git repository and index with variable-length
 documents and records a no-change explicit reindex. It adds, updates, and

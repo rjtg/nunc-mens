@@ -65,6 +65,19 @@ The same unchanged 100,000-chunk fixture was used to compare the shipping reside
 
 With the watcher disabled, the full freshness stage took a median 748.1 ms. The default resident policy emitted no freshness stage and needed no profiling bypass. This isolated trial measures a narrow query against an already published snapshot. It does not measure source publication lag. [Published-snapshot data](../benchmarks/performance/results/published-snapshot-100000-linux-x86_64.jsonl.gz)
 
+### Opt-in explicit publication
+
+The 0.3.2 binary repeated the unchanged exact-file keyword trial at four sizes. The production column used `serve --no-watcher` with resident freshness defaults. Each condition had five repeats, or ten at 100,000 chunks. Conditions produced byte-identical output for each fixture.
+
+| Chunks | Watcher on, full check | Watcher off, full check | `--no-watcher`, published snapshot |
+| ---: | ---: | ---: | ---: |
+| 1,000 | 24.9 ms | 24.9 ms | 24.9 ms |
+| 10,000 | 99.1 ms | 99.2 ms | 24.9 ms |
+| 50,000 | 375.9 ms | 395.0 ms | 25.1 ms |
+| 100,000 | 756.3 ms | 754.2 ms | 24.8 ms |
+
+In the 419-chunk change fixture, four concurrent clients per run overlapped a full explicit reindex after one file was edited, one added and one deleted. The harness delayed the writer for 300 ms by holding a shared index lock to coordinate overlap. All queued queries returned a complete new snapshot. Each trial embedded two chunks and deleted two. The median client times were 344.6 ms for keyword, 350.1 ms for semantic, 343.7 ms for hybrid and 339.7 ms for exact-file hybrid. The small sample and injected wait limit these measurements to the controlled overlap workload. [Raw scale and overlap data](../benchmarks/performance/results/explicit-publication-linux-x86_64.jsonl.gz)
+
 ## Batch update with queued readers
 
 A separate fixture held 419 chunks from source files with 1–16 headings. The batch changed one file, added one, and deleted one. Unchanged explicit reindex held the ledger for 4.26 ms, embedded nothing, and took 1.96 seconds overall. The changed reindex embedded two chunks and deleted two. In the deliberate overlap trial, the harness held a shared index lock until four socket clients were queued behind the reindex's exclusive ledger lock.

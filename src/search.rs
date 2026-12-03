@@ -880,7 +880,10 @@ pub(crate) fn search_with(
             .finish(
                 source,
                 options.mode,
-                freshness,
+                pipeline::IndexEvidence {
+                    index_freshness: freshness,
+                    index_revision: digest.clone(),
+                },
                 options.limit,
                 before_budget,
                 results.len(),

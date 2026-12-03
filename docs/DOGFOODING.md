@@ -355,3 +355,11 @@ An isolated Git repository captured the decision through `nunc log` and embedded
 The socket integration test edited a registered file while a keyword index and empty model cache kept the previous revision published. Default resident search returned the old hit with no warning. Both standalone and explicit socket `--freshness full` returned the same hit and a stale warning. Editing repository config changed the resident default without a restart, and explicit `--freshness off` overrode it. On the unchanged 100,000-chunk fixture, all 44 benchmark responses matched and the warm exact-file keyword median dropped from 767.7 ms to 24.9 ms with the watcher off. [Published-snapshot comparison](BENCHMARK_WATCHER.md#published-snapshot-policy)
 
 Formatting and both Clippy configurations passed. The default and profiling Rust suites passed 103 and 104 tests respectively. The opt-in socket test passed with the real multilingual model, including archive and forget visibility. All 13 Python checks passed.
+
+## Explicit publication
+
+The 0.3.2 executable saved the watcherless publication decision with `nunc log` in the isolated development journal. The search `nunc search --freshness off --explain --json 'Can the Unix endpoint keep accepting writes while we control when file edits appear in the index?'` retrieved that UUID first with cosine similarity 0.8438 and reported the projection revision.
+
+The real-model socket test held source modifications, one addition, and one deletion pending with `serve --search-socket --no-watcher`. `sync --source-dir docs/selected` published the complete selected revision while retaining an earlier revision outside the scope. The FIFO published a newly captured note, and the same projection survived a server restart. Formatting, both Clippy configurations, the default (103 tests) and profiling (104 tests) suites, and 13 Python checks passed. The real-model test ran separately.
+
+The optimized watcherless CLI returned byte-identical search responses on unchanged indexes of 1,000 to 100,000 chunks. Four clients per run saw complete post-publication results in keyword, semantic, hybrid, and exact-file hybrid modes. [Benchmark details](BENCHMARK_WATCHER.md#opt-in-explicit-publication)

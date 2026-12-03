@@ -29,6 +29,8 @@ Consolidation and bounded Git imports use journal recovery after writing their d
 - Resident searches now read the last committed projection by default and always apply live journal visibility rules. Use `--freshness full` to retain the full-tree warning behavior. Hit-only freshness and Git hook triggers remain separate work. [Freshness and hook issue](https://github.com/rjtg/nunc-mens/issues/49)
 - Compare thresholds on the existing benchmark fixtures across scales, idle polls, sustained edits and overlapping search. Record freshness lag and p50/p95/p99 as well as model time, lock wait and hold, and embeddings computed. Use the results to choose defaults. [Scale harness](../benchmarks/performance/README.md)
 
+The explicit-publication workflow uses `serve --search-socket --no-watcher`, `sync` or `reindex`, and the revision in search explanations. It disables the periodic journal and source workers, retains inline capture, and uses the same durable state and transaction boundaries. [CLI contract](CLI.md#explicit-publication)
+
 ## Scoped watcher comparison
 
 Three paired trials compared the released 0.3.1 watcher with staged publication using the same baseline fixture and a 19,971-byte replacement for one source. The keyword result was byte-identical in each pair. The timings are medians, including shared probe time in the reported lock holds.

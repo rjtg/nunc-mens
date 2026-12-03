@@ -100,13 +100,16 @@ def overlap_writer(nunc, repo, env, ledger_lock, index_lock, emit):
     })
 
 
-def snapshot(data):
+def snapshot(data, exact_file=False):
     result = json.loads(data)
     paths = {hit["path"]: hit["text"] for hit in result["results"]}
     if len(paths) != len(result["results"]):
         raise ValueError("the fixture returned multiple chunks for one edited file")
     for revision in ("before", "after"):
-        if set(paths) == {"docs/shared.md", f"docs/only-{revision}.md"} and all(
+        expected = {"docs/shared.md"}
+        if not exact_file:
+            expected.add(f"docs/only-{revision}.md")
+        if set(paths) == expected and all(
             f"revision {revision}" in text for text in paths.values()
         ):
             return revision
@@ -199,7 +202,7 @@ def compare(args, scratch, emit):
     }
     env.pop("NUNC_PROFILE_NO_FRESHNESS", None)
     env.pop("NUNC_PROFILE_NO_WATCH", None)
-    if args.publication == "explicit":
+    if args.publication == "explicit" and not args.no_watcher:
         env["NUNC_PROFILE_NO_WATCH"] = "1"
     out, _, timing = measure_command(
         [args.nunc, "reindex", "--source", "docs", "--no-progress"], repo, env
@@ -216,8 +219,10 @@ def compare(args, scratch, emit):
     index_lock, = state.glob("*/index.lock")
     ledger_lock = repo / ".nunc/memory.lock"
 
-    command = [args.nunc, "search", "--server", "--mode", "keyword", "--json",
-               *full_freshness_args(args.nunc), "--source", "docs", "--", "SourceSyncProbe"]
+    freshness = () if args.no_watcher else full_freshness_args(args.nunc)
+    scope = ("--source-file", "docs/shared.md") if args.exact_file else ("--source", "docs")
+    command = [args.nunc, "search", "--server", "--mode", args.mode, "--json", "--limit", "2",
+               *freshness, *scope, "--", "SourceSyncProbe"]
 
     def query(allow_stale=False):
         started_ns = time.time_ns()
@@ -227,7 +232,7 @@ def compare(args, scratch, emit):
         allowed = "Index needs refresh; run nunc reindex --keyword-only or wait for nunc serve"
         if warnings and (not allow_stale or warnings != [allowed]):
             raise ValueError(f"unexpected search warnings: {warnings!r}")
-        revision = snapshot(out)
+        revision = snapshot(out, args.exact_file)
         if allow_stale and bool(warnings) != (revision == "before"):
             raise ValueError("freshness warning does not match the observed revision")
         return {
@@ -246,7 +251,8 @@ def compare(args, scratch, emit):
         measure_recovery(args, repo, env, query, change, emit)
         return
 
-    with resident(args.nunc, repo, env) as server:
+    serve_args = ("--no-watcher",) if args.no_watcher else ()
+    with resident(args.nunc, repo, env, serve_args) as server:
         before = query()
         if before["snapshot"] != "before":
             raise ValueError("initial response differs from the prebuilt index")
@@ -276,7 +282,9 @@ def compare(args, scratch, emit):
     if len(phase_overlap) != 4 or any(count != args.clients for count in phase_overlap.values()):
         raise ValueError("the controlled queries did not overlap every write phase")
     emit(record)
-    profiles = server.profiles("keyword", args.clients + 2)
+    if args.no_watcher and any(line.startswith(SYNC_PREFIX) for line in server.lines):
+        raise ValueError("background index work ran despite --no-watcher")
+    profiles = server.profiles(args.mode, args.clients + 2)
     if not any(timing["ledger_lock_wait"] >= args.hold_ms * 500_000
                for timing, _ in profiles[1:-1]):
         raise ValueError("no query measurably overlapped the controlled lock hold")
@@ -296,9 +304,14 @@ def main():
     parser.add_argument("--clients", type=int, default=4)
     parser.add_argument("--hold-ms", type=int, default=300)
     parser.add_argument("--publication", choices=("explicit", "watcher", "recovery"), default="explicit")
+    parser.add_argument("--mode", choices=("keyword", "semantic", "hybrid"), default="keyword")
+    parser.add_argument("--no-watcher", action="store_true", help="use serve --no-watcher with explicit publication")
+    parser.add_argument("--exact-file", action="store_true", help="restrict queries to the shared file")
     args = parser.parse_args()
     if not 1 <= args.clients <= 8 or args.hold_ms < 100:
         parser.error("use 1–8 clients and a hold of at least 100 milliseconds")
+    if args.publication != "explicit" and (args.no_watcher or args.exact_file or args.mode != "keyword"):
+        parser.error("--no-watcher, --exact-file and vector modes require explicit publication")
     args.nunc = args.nunc.resolve()
     args.model_cache = args.model_cache.resolve()
     with tempfile.TemporaryDirectory(prefix="nunc-sync-") as directory:
@@ -307,7 +320,9 @@ def main():
                 print(json.dumps(row), file=stream, flush=True)
 
             emit({"record": "metadata", "clients": args.clients, "hold_ms": args.hold_ms,
-                  "publication": args.publication, **environment()})
+                  "publication": args.publication, "no_watcher": args.no_watcher, "mode": args.mode,
+                  "exact_file": args.exact_file,
+                  **environment()})
             compare(args, Path(directory), emit)
 
 

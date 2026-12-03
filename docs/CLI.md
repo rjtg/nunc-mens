@@ -152,6 +152,21 @@ Both policies apply current archive and forget rules. With `off`, explanations r
 
 Closing the connection cancels queued work and stops active work at search checkpoints. An ONNX operation, SQLite operation, or snapshot read in progress may finish before the next checkpoint. The endpoint shares the [read-after-write contract](#read-after-write-across-processes). Use a successful reindex when a caller needs the next query to consider a durable write.
 
+### Explicit publication
+
+```sh
+nunc serve --search-socket --no-watcher
+# In the same worktree, after editing a registered source:
+nunc sync --source-file docs/decisions/storage.md
+nunc search --server --json --explain 'SQLite writer lock'
+```
+
+`--no-watcher` disables the server's background reconciliation of registered sources and journal edits. The FIFO and socket remain available. FIFO and direct capture can still publish new notes inline, and archive and forget still take effect through the live ledger.
+
+`sync` publishes selected paths, including deletions, through the same cross-process locks and SQLite transaction as the watcher. Select both old and new paths for a rename or sync their containing registered directory. To publish all sources and the journal together, use `nunc reindex`. Use `sync --journal` to recover pending journal changes independently. After a successful publication, a new socket request on the same state directory sees the committed revision. An interrupted or failed transaction leaves the previous projection available. A concurrent reader sees one complete revision.
+
+Ranked JSON explanations include `pipeline.index_revision`, the content fingerprint of the projection that supplied the hits. It can repeat after no-change reindexes or when an earlier snapshot is restored. Check `pipeline.index_freshness` separately. The fingerprint alone cannot show whether the filesystem changed since publication.
+
 ### Keyword search
 
 ```sh

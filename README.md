@@ -12,7 +12,7 @@ cargo install --git https://github.com/rjtg/nunc-mens --locked
 
 Both commands install the `nunc` executable. From a local checkout, use `cargo install --path . --locked`.
 
-[0.3.1 release notes](docs/RELEASE_0_3_1.md)
+[0.3.2 release notes](docs/RELEASE_0_3_2.md)
 
 ```sh
 nunc init --source docs --source src
@@ -40,6 +40,8 @@ Run `nunc watch` in the foreground to keep registered sources and memories index
 Use `nunc sync --source-file docs/decisions/storage.md` to publish a specific source before searching. Directory and Git worktree selections are also available. [Source sync reference](docs/CLI.md#publish-registered-sources)
 
 Resident search reads the latest published index by default. Add `--freshness full` to check for unpublished changes and report a warning. [Persistent search reference](docs/CLI.md#persistent-search)
+
+For explicit publication, run `nunc serve --search-socket --no-watcher` and use `nunc sync` or `nunc reindex` after source edits. Use `search --explain --json` to get the index revision with the results. [Explicit publication](docs/CLI.md#explicit-publication)
 
 Use `nunc sync --journal` to recover pending notes while keeping the currently published sources. [Journal recovery](docs/CLI.md#recover-journal-changes)
 

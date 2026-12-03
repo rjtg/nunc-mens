@@ -73,14 +73,14 @@ def cpu_seconds(pid):
 
 
 @contextmanager
-def resident(nunc, repo, env):
+def resident(nunc, repo, env, serve_args=()):
     socket = repo / ".nunc/search-runtime/search.sock"
     if socket.exists() or socket.is_symlink():
         raise ValueError("use an isolated repository with no existing search socket")
     with tempfile.TemporaryFile() as diagnostics:
         started = time.perf_counter()
         with subprocess.Popen(
-            [nunc, "serve", "--search-socket"], cwd=repo, env=env,
+            [nunc, "serve", "--search-socket", *serve_args], cwd=repo, env=env,
             stdout=subprocess.DEVNULL, stderr=diagnostics, stdin=subprocess.DEVNULL,
         ) as process:
             try:

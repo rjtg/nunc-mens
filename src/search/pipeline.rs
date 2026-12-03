@@ -51,7 +51,7 @@ impl RankingCounts {
         self,
         source: SourceCounts,
         mode: Mode,
-        index_freshness: &'static str,
+        index: IndexEvidence,
         limit: usize,
         before_budget: usize,
         returned: usize,
@@ -77,7 +77,7 @@ impl RankingCounts {
             fusion_counts: None,
             reranker: "unavailable",
             exact: true,
-            index_freshness,
+            index,
             chunks_after_type_scope: source.checked.get(),
             chunks_after_source_filter: source.passed.get(),
             excluded_reference_chunks: self.reference,
@@ -131,6 +131,12 @@ impl FusionCounts {
 }
 
 #[derive(Serialize)]
+pub(super) struct IndexEvidence {
+    pub index_freshness: &'static str,
+    pub index_revision: String,
+}
+
+#[derive(Serialize)]
 pub(crate) struct Diagnostics {
     mode: &'static str,
     semantic: &'static str,
@@ -140,7 +146,8 @@ pub(crate) struct Diagnostics {
     fusion_counts: Option<FusionCounts>,
     reranker: &'static str,
     exact: bool,
-    index_freshness: &'static str,
+    #[serde(flatten)]
+    index: IndexEvidence,
     chunks_after_type_scope: usize,
     chunks_after_source_filter: usize,
     excluded_reference_chunks: usize,
@@ -167,8 +174,8 @@ impl Diagnostics {
     pub fn write(&self, out: &mut impl Write) -> io::Result<()> {
         writeln!(
             out,
-            "nunc: {} retrieval, index {}",
-            self.mode, self.index_freshness
+            "nunc: {} retrieval, index {} (revision {})",
+            self.mode, self.index.index_freshness, self.index.index_revision
         )?;
         writeln!(
             out,

@@ -140,7 +140,7 @@ fn fifo_metadata(file: &File) -> Result<Metadata> {
 }
 
 pub fn serve(repo: &Repo, boundary: Option<String>, sources: &[PathBuf]) -> Result<()> {
-    serve_with_search(repo, boundary, sources, false)
+    serve_with_search(repo, boundary, sources, false, true)
 }
 
 pub(crate) fn serve_with_search(
@@ -148,6 +148,7 @@ pub(crate) fn serve_with_search(
     boundary: Option<String>,
     sources: &[PathBuf],
     search_socket: bool,
+    watch_index: bool,
 ) -> Result<()> {
     let boundary = Boundary::new(boundary)?;
     repo.prepare()?;
@@ -203,7 +204,7 @@ pub(crate) fn serve_with_search(
     };
     publish().context("print server endpoint")?;
     let model = crate::model::SharedModel::default();
-    watch::during_capture(repo, &model, || {
+    watch::during_capture(repo, &model, watch_index, || {
         let mut capture = || read_frames(&mut pipe, &stop, &boundary, repo, &runtime, &model);
         if let Some(endpoint) = &endpoint {
             endpoint.during_capture(repo, &model, &stop, capture)

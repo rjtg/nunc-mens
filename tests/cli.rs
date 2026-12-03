@@ -2319,6 +2319,89 @@ fn socket_search_freshness_uses_published_snapshot_by_default() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires the explicitly prepared ONNX model cache"]
+fn socket_without_watcher_waits_for_explicit_source_publication() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    fixture.cache = real_model_cache()?;
+    let sources = fixture.repo.join("docs");
+    fs::create_dir_all(sources.join("selected"))?;
+    fs::write(
+        sources.join("selected/shared.md"),
+        "SourceMarker old revision",
+    )?;
+    fs::write(
+        sources.join("selected/removed.md"),
+        "SourceMarker removed file",
+    )?;
+    fs::write(sources.join("outside.md"), "SourceMarker unchanged scope")?;
+    fixture.run(&["reindex", "--source", "docs"])?;
+    let mut server = Server::start(&fixture, &["--search-socket", "--no-watcher"])?;
+    let source_report = || {
+        fixture.json(&[
+            "search",
+            "--server",
+            "--mode",
+            "keyword",
+            "--json",
+            "--explain",
+            "SourceMarker",
+        ])
+    };
+    let before = source_report()?;
+    let old_revision = before["pipeline"]["index_revision"]
+        .as_str()
+        .context("missing index revision")?;
+    fs::write(
+        sources.join("selected/shared.md"),
+        "SourceMarker new revision",
+    )?;
+    fs::remove_file(sources.join("selected/removed.md"))?;
+    fs::write(sources.join("selected/added.md"), "SourceMarker added file")?;
+    fs::write(sources.join("outside.md"), "SourceMarker unpublished edit")?;
+    // Let several ordinary watcher intervals elapse while the edits remain pending.
+    thread::sleep(Duration::from_secs(5));
+    assert_eq!(source_report()?, before);
+
+    fixture.run(&["sync", "--source-dir", "docs/selected"])?;
+    let after = source_report()?;
+    let new_revision = after["pipeline"]["index_revision"]
+        .as_str()
+        .context("missing published index revision")?;
+    assert_ne!(old_revision, new_revision);
+    let hits = after["results"].as_array().context("missing search hits")?;
+    assert_eq!(hits.len(), 3);
+    for (path, body) in [
+        ("docs/selected/shared.md", "SourceMarker new revision"),
+        ("docs/selected/added.md", "SourceMarker added file"),
+        ("docs/outside.md", "SourceMarker unchanged scope"),
+    ] {
+        assert!(
+            hits.iter()
+                .any(|hit| hit["path"] == path && hit["text"] == body)
+        );
+    }
+
+    fixture.run(&["write", "CaptureMarker can still publish from FIFO"])?;
+    eventually(|| {
+        Ok(fixture.json(&[
+            "search",
+            "--server",
+            "--mode",
+            "keyword",
+            "--json",
+            "CaptureMarker",
+        ])?["results"][0]["kind"]
+            == "memory")
+    })?;
+    let before_restart = source_report()?;
+    server.stop()?;
+    let mut restarted = Server::start(&fixture, &["--search-socket", "--no-watcher"])?;
+    assert_eq!(source_report()?, before_restart);
+    restarted.stop()?;
+    Ok(())
+}
+
+#[test]
 fn socket_search_preserves_formats_visibility_and_rebuilds() -> Result<()> {
     let fixture = Fixture::new()?;
     let note = fixture.log_id("WriterLock guards commit publication")?;

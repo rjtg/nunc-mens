@@ -116,6 +116,9 @@ enum Action {
         /// Also serve searches over a private Unix socket.
         #[arg(long)]
         search_socket: bool,
+        /// Disable background index reconciliation. New captures can still publish immediately.
+        #[arg(long)]
+        no_watcher: bool,
     },
     /// Capture through the FIFO when available, or save directly.
     Write {
@@ -577,7 +580,8 @@ fn execute(action: Action, argv: &[OsString]) -> Result<ExitCode> {
             boundary,
             source,
             search_socket,
-        } => fifo::serve_with_search(&repo, boundary, &source, search_socket)?,
+            no_watcher,
+        } => fifo::serve_with_search(&repo, boundary, &source, search_socket, !no_watcher)?,
         Action::Write {
             input,
             metadata,

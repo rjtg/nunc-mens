@@ -28,6 +28,10 @@
 
 Positional capture and query words are joined with spaces. Use `nunc log -- TEXT` for text beginning with a hyphen or matching a subcommand. For exact multiline capture use `--stdin` with piped input. Notes must be nonblank UTF-8, contain no NUL and fit within 256 KiB. `--repo` sets a metadata label, with the Git worktree basename as the default when available.
 
+After you initialize an index with `nunc reindex`, direct capture publishes the new note to that index before printing `Saved`. A keyword-only index can publish without a model. A semantic index uses the cached model and can take time to load it for a standalone write. If publication fails, capture still prints the durable receipt and reports pending indexing on stderr. Run `nunc reindex` to catch up once the problem is resolved. Publication of a note uses the last indexed versions of registered sources.
+
+For FIFO capture, client stdout still says `Queued for FIFO delivery` after transport. The server persists and attempts publication before logging its own `Saved` line. The foreground server can reuse its loaded model.
+
 ## Scope and configuration
 
 The Git worktree root is discovered from the invocation directory. Outside Git, the current directory is the standalone root. `NUNC_REPO_ROOT` is an optional explicit root directory.

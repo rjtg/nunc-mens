@@ -989,6 +989,62 @@ fn foreground_watch_validates_scope_and_waits_for_a_missing_model() -> Result<()
 }
 
 #[test]
+fn keyword_capture_publishes_notes_without_refreshing_external_sources() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fs::create_dir(fixture.repo.join("docs"))?;
+    let path = fixture.repo.join("docs/source.md");
+    fs::write(&path, "OldSourceMarker")?;
+    fixture.run(&["reindex", "--source", "docs", "--keyword-only"])?;
+    fs::write(&path, "PendingSourceMarker")?;
+    let log = fixture.log_id("DirectPublicationMarker")?;
+    let write = fixture.run(&[
+        "write",
+        "--meta",
+        "author=codex",
+        "MetadataPublicationMarker",
+    ])?;
+    assert!(write.stderr.is_empty());
+    let search = |query: &str, extra: &[&str]| {
+        fixture.json(&[&["search", "--mode", "keyword", "--json", query][..], extra].concat())
+    };
+    assert_eq!(
+        search("DirectPublicationMarker", &[])?["results"][0]["id"],
+        log
+    );
+    assert_eq!(
+        search("MetadataPublicationMarker", &["--filter", "author=codex"])?["results"][0]["metadata"]
+            ["author"],
+        "codex"
+    );
+    assert_eq!(
+        search("OldSourceMarker", &[])?["results"][0]["path"],
+        "docs/source.md"
+    );
+    let pending = search("PendingSourceMarker", &[])?;
+    assert_eq!(pending["results"], serde_json::json!([]));
+    assert!(
+        !pending["warnings"]
+            .as_array()
+            .context("missing warnings")?
+            .is_empty()
+    );
+    let mut server = Server::start(&fixture, &[])?;
+    let queued = fixture.run(&["write", "FifoPublicationMarker"])?;
+    assert_eq!(
+        String::from_utf8_lossy(&queued.stdout).trim(),
+        "Queued for FIFO delivery"
+    );
+    eventually(|| {
+        Ok(search("FifoPublicationMarker", &[])?["results"]
+            .as_array()
+            .is_some_and(|hits| hits.len() == 1))
+    })?;
+    server.stop()?;
+    assert!(!fixture.cache.exists());
+    Ok(())
+}
+
+#[test]
 fn sync_validates_selection_before_loading_the_model() -> Result<()> {
     let fixture = Fixture::new()?;
     fs::create_dir(fixture.repo.join("docs"))?;
@@ -2669,9 +2725,10 @@ fn real_topics_group_distinct_workstreams_using_only_stored_vectors() -> Result<
     ];
     let anchor = note("Document the retry protocol for a Unix FIFO reader.", 20)?;
     fixture.run(&["reindex"])?;
-    let stale = note("A new note without vectors yet.", 25)?;
     // Grouping can still run with the installed model unavailable after indexing.
     fixture.cache = fixture.state.join("absent-model");
+    let stale = fixture.log_id("A new note without vectors yet.")?;
+    fixture.event_time(&stale, "2026-02-02T12:25:00Z")?;
     let args = [
         "topics",
         "--around",
@@ -3963,14 +4020,9 @@ fn standalone_read_after_write_and_concurrent_visibility_follow_the_contract() -
             .as_array()
             .is_some_and(|hits| hits.iter().any(|hit| hit["id"] == id))
     };
-    let stale = search(false)?;
-    assert!(!contains(&stale, &new));
-    assert!(
-        !stale["warnings"]
-            .as_array()
-            .context("missing warnings")?
-            .is_empty()
-    );
+    let current = search(false)?;
+    assert!(contains(&current, &new));
+    assert_eq!(current["warnings"], serde_json::json!([]));
 
     // Block the reader at the index lock, then observe that it holds the
     // shared memory lock before starting the competing writers.

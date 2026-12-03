@@ -1,12 +1,14 @@
 use super::{
-    BATCH, ChunkData, Index, METADATA_SCHEMA, ReadCache, Refresh, SEEN_SCHEMA, chunk_rows,
-    delete_scoped, embed_chunk_vectors, ensure_keyword_schema, new_index, open,
-    private_file_metadata, store, stored_vector, write_parent, write_projection,
+    BATCH, ChunkData, Index, KeywordLayout, METADATA_SCHEMA, ReadCache, Refresh, SEEN_SCHEMA,
+    chunk_rows, delete_scoped, embed_chunk_vectors, ensure_keyword_schema, new_index,
+    offline_layout_key, open, private_file_metadata, semantic_ready, store, store_entry_metadata,
+    stored_vector, write_parent, write_projection,
 };
 use crate::chunk::{self, Chunk};
-use crate::documents::{InputManifest, MatchedChunk, Snapshot, SourceScope};
+use crate::documents::{InputManifest, Kind, MatchedChunk, Snapshot, SourceScope};
 use crate::fs::lockfile;
 use crate::ledger::Guard;
+use crate::model::{LocalModel, MODEL, SharedModel};
 use crate::profile::{self, Lock, Stage};
 use crate::repo::{Repo, hash};
 use crate::vectors::{Embedder, Model};
@@ -21,6 +23,7 @@ struct Baseline {
     connection: Rc<Connection>,
     identity: (u64, u64),
     version: i64,
+    semantic: bool,
 }
 
 impl Baseline {
@@ -35,6 +38,59 @@ fn data_version(connection: &Connection) -> Result<i64> {
 }
 
 impl Index<'_> {
+    pub(crate) fn publish_memory(
+        &self,
+        id: uuid::Uuid,
+        shared: Option<&SharedModel>,
+    ) -> Result<()> {
+        let path = self.path();
+        for _ in 0..2 {
+            let (baseline, manifest) = self.source_baseline(&path, MODEL, false)?;
+            let Some((baseline, manifest)) = baseline.zip(manifest) else {
+                // Capture also works before the first explicit reindex.
+                return Ok(());
+            };
+            let Some(memory) = Snapshot::read_memory(self.repo, id, manifest)? else {
+                return Ok(());
+            };
+            let mut prepared = if !baseline.semantic {
+                Prepared::new(&memory.snapshot, Some(&baseline), &mut KeywordLayout, true)?
+            } else if let Some(model) = shared {
+                model.with(self.repo, |model| {
+                    Prepared::new(&memory.snapshot, Some(&baseline), model, false)
+                })?
+            } else {
+                Prepared::new(
+                    &memory.snapshot,
+                    Some(&baseline),
+                    &mut LocalModel::load(self.repo)?,
+                    false,
+                )?
+            };
+            let guard = Guard::acquire(self.repo, true)?;
+            if guard.ledger.forgotten(id) {
+                return Ok(());
+            }
+            let _lock = self.lock_publication()?;
+            if !baseline.check(&path)? || !memory.unchanged(self.repo)? {
+                continue;
+            }
+            prepared.apply(&mut open(&path, false)?, self.repo, &memory.snapshot, MODEL)?;
+            return Ok(());
+        }
+        bail!("memory or index changed during preparation; run nunc reindex")
+    }
+
+    fn lock_publication(&self) -> Result<Lock> {
+        Lock::acquire(
+            lockfile(&self.dir.join("index.lock"))?,
+            true,
+            Stage::IndexLockWait,
+            Stage::IndexLockHold,
+        )
+        .context("lock index for publication")
+    }
+
     pub(crate) fn refresh_sources(
         &self,
         embedder: &mut impl Embedder,
@@ -43,14 +99,14 @@ impl Index<'_> {
         self.prepare()?;
         let path = self.path();
         for _ in 0..2 {
-            let (baseline, manifest) = self.source_baseline(&path, embedder.model())?;
+            let (baseline, manifest) = self.source_baseline(&path, embedder.model(), true)?;
             let scoped = profile::measure(Stage::SyncPrepare, || {
                 Snapshot::read_scoped(self.repo, scope, manifest)
             })?;
             if !scoped.has_changes() && baseline.is_some() {
                 return Ok(Refresh::default());
             }
-            let mut prepared = Prepared::new(&scoped.snapshot, baseline.as_ref(), embedder)?;
+            let mut prepared = Prepared::new(&scoped.snapshot, baseline.as_ref(), embedder, false)?;
 
             // Initial publication builds a private SQLite file. Existing indexes
             // receive only the scoped changes in a transaction.
@@ -72,13 +128,7 @@ impl Index<'_> {
                 continue;
             }
             let _guard = Guard::acquire(self.repo, true)?;
-            let _lock = Lock::acquire(
-                lockfile(&self.dir.join("index.lock"))?,
-                true,
-                Stage::IndexLockWait,
-                Stage::IndexLockHold,
-            )
-            .context("lock index for source publication")?;
+            let _lock = self.lock_publication()?;
             let index_unchanged = match &baseline {
                 Some(baseline) => baseline.check(&path)?,
                 None => private_file_metadata(&path)?.is_none(),
@@ -105,9 +155,10 @@ impl Index<'_> {
         &self,
         path: &Path,
         model: Model,
+        require_semantic: bool,
     ) -> Result<(Option<Baseline>, Option<InputManifest>)> {
         let mut cache = ReadCache::default();
-        let Some(reader) = self.read_mode(model, true, true, &mut cache)? else {
+        let Some(reader) = self.read_mode(model, require_semantic, true, &mut cache)? else {
             return Ok((None, None));
         };
         let manifest = reader
@@ -119,6 +170,7 @@ impl Index<'_> {
             connection: Rc::clone(&reader.conn),
             identity: (metadata.dev(), metadata.ino()),
             version: data_version(&reader.conn)?,
+            semantic: require_semantic || semantic_ready(&reader.conn)?,
         };
         Ok((Some(baseline), Some(manifest)))
     }
@@ -128,6 +180,7 @@ struct Prepared {
     layout_key: String,
     parents: Vec<Parent>,
     report: Refresh,
+    semantic: bool,
 }
 
 struct Parent {
@@ -141,14 +194,21 @@ impl Prepared {
         snapshot: &Snapshot,
         baseline: Option<&Baseline>,
         embedder: &mut impl Embedder,
+        keyword_only: bool,
     ) -> Result<Self> {
-        let layout_key = hash(&serde_json::to_vec(&snapshot.chunking)?);
+        let mut settings = snapshot.chunking.clone();
+        let layout_key = if keyword_only {
+            settings.strategy = chunk::Strategy::Structural;
+            offline_layout_key(&snapshot.chunking)?
+        } else {
+            hash(&serde_json::to_vec(&snapshot.chunking)?)
+        };
         let mut report = Refresh::default();
         let mut parents = Vec::new();
         let mut vectors = HashMap::<String, Rc<[u8]>>::new();
         for parent in &snapshot.documents {
             let layout = profile::measure(Stage::SyncChunk, || {
-                chunk::layout(&parent.text, parent.markdown, &snapshot.chunking, embedder)
+                chunk::layout(&parent.text, parent.markdown, &settings, embedder)
             })
             .with_context(|| format!("chunk {}", parent.provenance.path))?;
             let rows = chunk_rows(parent, &layout)?;
@@ -166,7 +226,11 @@ impl Prepared {
                         vectors.insert(digest.clone(), Rc::from(vector));
                         continue;
                     }
-                    pending.push((digest, row.text));
+                    if keyword_only {
+                        vectors.insert(digest.clone(), Rc::from([]));
+                    } else {
+                        pending.push((digest, row.text));
+                    }
                 }
                 if !pending.is_empty() {
                     let passages: Vec<_> = pending.iter().map(|(_, text)| *text).collect();
@@ -185,6 +249,7 @@ impl Prepared {
                     let vector = vectors
                         .get(&row.provenance.content_hash)
                         .context("missing prepared vector")?;
+                    report.skipped += usize::from(vector.is_empty());
                     Ok((row.provenance, Rc::clone(vector)))
                 })
                 .collect::<Result<_>>()?;
@@ -194,11 +259,12 @@ impl Prepared {
                 chunks,
             });
         }
-        report.reused = report.documents - report.embedded;
+        report.reused = report.documents - report.embedded - report.skipped;
         Ok(Self {
             layout_key,
             parents,
             report,
+            semantic: !keyword_only,
         })
     }
 
@@ -213,19 +279,17 @@ impl Prepared {
         ensure_keyword_schema(&tx)?;
         tx.execute_batch(METADATA_SCHEMA)?;
         tx.execute_batch(SEEN_SCHEMA)?;
-        let empty_origin = serde_json::to_string(&(None::<()>, None::<()>))?;
         for (parent, staged) in snapshot.documents.iter().zip(&self.parents) {
             tx.execute(
                 "INSERT INTO seen_parents VALUES (?1)",
                 [&parent.provenance.id],
             )?;
-            write_parent(
-                &tx,
-                parent,
-                &self.layout_key,
-                &staged.layout_json,
-                &empty_origin,
-            )?;
+            let origin =
+                serde_json::to_string(&(&parent.provenance.entry_kind, &parent.provenance.git))?;
+            write_parent(&tx, parent, &self.layout_key, &staged.layout_json, &origin)?;
+            if parent.provenance.kind == Kind::Memory {
+                store_entry_metadata(&tx, &parent.provenance.id, &parent.provenance.metadata)?;
+            }
             for (chunk, (provenance, vector)) in staged.layout.iter().zip(&staged.chunks) {
                 let text = parent
                     .text
@@ -245,7 +309,7 @@ impl Prepared {
             .as_ref()
             .context("missing scoped parent set")?;
         self.report.deleted = delete_scoped(&tx, affected)?;
-        write_projection(&tx, snapshot, repo, model, true)?;
+        write_projection(&tx, snapshot, repo, model, self.semantic)?;
         profile::measure(Stage::SyncCommit, || tx.commit())?;
         Ok(())
     }

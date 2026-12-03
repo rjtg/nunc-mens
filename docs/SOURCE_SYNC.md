@@ -15,9 +15,13 @@ The active ledger governs memory visibility. Capture writes a durable Markdown e
 
 The source filesystem has independent writers. Revalidation establishes an observed revision before publication, and edits racing after that point can be detected by the next sync or search freshness check. SQLite retains the previous projection after an interrupted transaction. Staging and publication modify only disposable index files. Out-of-scope rows and manifest records come from the verified baseline.
 
+## Journal publication
+
+After the first reindex, direct capture and the FIFO server stage just the saved memory against the current projection. They share the prepared-row writer with scoped source publication. The stage uses the indexed mode, including offline chunking for keyword-only indexes. It preserves the source and unrelated journal records from the validated baseline. Publication rechecks the note and tombstone under the ledger lock. A semantic projection with an unavailable model keeps its previous state. The saved Markdown remains available to reindex. FIFO clients continue to acknowledge transport first.
+
 ## Next stages
 
-- Publish journal changes through capture and reconciliation before switching unscoped watching to an external-source schedule. Define when capture reports that its Markdown receipt is durable and when the indexed entry is immediately visible. Preserve model-free capture and make a pending index update recoverable. FIFO writers still need a separate receipt for durable completion.
+- Separate unscoped journal recovery from source detection. Route bulk Git capture and consolidation changes through the journal side where applicable. Keep model-free capture and recoverable pending entries independent of external scheduling.
 - Keep external-source detection and scheduling separate from publication. Prototype a bounded polling scheduler with a quiet interval, maximum age of pending edits, and count and byte thresholds. Aggregate repeated edits by path. Use the existing manifest discovery to catch missing paths, renames, Git eligibility changes and missed polls. Clear pending work after successful publication. An empty source registry requires no external-source watcher.
 - Add a resident search policy for reading the latest published external snapshot. Preserve the existing journal visibility rules and explicit freshness diagnostics. Measure optional hit-only checks separately from publication. [Freshness and hook issue](https://github.com/rjtg/nunc-mens/issues/49)
 - Compare thresholds on the existing benchmark fixtures across scales, idle polls, sustained edits and overlapping search. Record freshness lag and p50/p95/p99 as well as model time, lock wait and hold, and embeddings computed. Use the results to choose defaults. [Scale harness](../benchmarks/performance/README.md)

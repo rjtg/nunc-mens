@@ -145,6 +145,28 @@ pub(crate) struct ScopedSnapshot {
     observed: BTreeMap<PathBuf, Option<SourceStamp>>,
 }
 
+pub(crate) struct MemorySnapshot {
+    pub snapshot: Snapshot,
+    path: PathBuf,
+    observed: SourceStamp,
+}
+
+impl MemorySnapshot {
+    pub(crate) fn unchanged(&self, repo: &Repo) -> Result<bool> {
+        let config = repo.config()?;
+        if self.snapshot.input_manifest.basis
+            != format!("{:x}", configuration_digest(&config)?.finalize())
+        {
+            return Ok(false);
+        }
+        match entries::open(&self.path) {
+            Ok(file) => Ok(stamp(&file.metadata()?) == self.observed),
+            Err(error) if crate::fs::missing(&error) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+}
+
 impl ScopedSnapshot {
     pub(crate) fn has_changes(&self) -> bool {
         !self.observed.is_empty()
@@ -219,6 +241,58 @@ impl SourceScope {
 }
 
 impl Snapshot {
+    pub(crate) fn read_memory(
+        repo: &Repo,
+        id: uuid::Uuid,
+        mut manifest: InputManifest,
+    ) -> Result<Option<MemorySnapshot>> {
+        let config = repo.config()?;
+        ensure!(
+            manifest.basis == format!("{:x}", configuration_digest(&config)?.finalize()),
+            "index configuration changed; run nunc reindex"
+        );
+        let ledger = Ledger::read(repo)?;
+        if ledger.forgotten(id) {
+            return Ok(None);
+        }
+        let path = entries::path(repo, id);
+        let file = match entries::open(&path) {
+            Ok(file) => file,
+            Err(error) if crate::fs::missing(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let observed = stamp(&file.metadata()?);
+        let (mut state, document) = read_journal(&path, &file, &ledger)?;
+        ensure!(
+            observed == stamp(&file.metadata()?),
+            "memory changed while reading"
+        );
+        let Some(document) = document else {
+            return Ok(None);
+        };
+        let relative = path.strip_prefix(&repo.root)?.to_path_buf();
+        if same_source_stamp(
+            manifest.journal.get(&relative).map(|record| &record.file),
+            &Some(observed.clone()),
+        ) {
+            return Ok(None);
+        }
+        state.file.stamp = Some(observed.clone());
+        manifest.journal.insert(relative, state);
+        Ok(Some(MemorySnapshot {
+            path,
+            observed,
+            snapshot: Self {
+                affected_parents: Some([document.provenance.id.clone()].into()),
+                documents: vec![document],
+                digest: manifest.projection_digest()?,
+                chunking: config.chunking,
+                freshness: None,
+                input_manifest: manifest,
+            },
+        }))
+    }
+
     pub(crate) fn read(repo: &Repo) -> Result<Self> {
         Self::read_with_progress(repo, None)
     }

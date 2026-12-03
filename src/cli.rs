@@ -549,14 +549,17 @@ fn execute(action: Action, argv: &[OsString]) -> Result<ExitCode> {
             tag,
             repo: label,
         } => {
-            print_receipt(entries::persist(
+            print_receipt(
                 &repo,
-                &input.body()?,
-                ContextFields {
-                    repo: label,
-                    tags: tag,
-                },
-            )?);
+                entries::persist(
+                    &repo,
+                    &input.body()?,
+                    ContextFields {
+                        repo: label,
+                        tags: tag,
+                    },
+                )?,
+            );
         }
         Action::Watch { source } => crate::watch::foreground(&repo, source.as_deref())?,
         Action::Serve {
@@ -590,7 +593,7 @@ fn execute(action: Action, argv: &[OsString]) -> Result<ExitCode> {
             };
             match delivery {
                 Delivery::Queued => println!("Queued for FIFO delivery"),
-                Delivery::Saved(receipt) => print_receipt(receipt),
+                Delivery::Saved(receipt) => print_receipt(&repo, receipt),
             }
         }
         Action::Duplicates {
@@ -1246,7 +1249,8 @@ fn print_neighbors(report: &NeighborReport, out: &mut impl Write) -> Result<()> 
     Ok(())
 }
 
-fn print_receipt(receipt: entries::Receipt) {
+fn print_receipt(repo: &Repo, receipt: entries::Receipt) {
+    crate::index::publish_captured(repo, receipt.id, None);
     println!("Saved {} {}", receipt.id, receipt.path.display());
 }
 

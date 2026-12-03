@@ -153,6 +153,16 @@ pub(crate) struct Reader {
     has_entry_metadata: bool,
 }
 
+pub(crate) fn publish_captured(
+    repo: &Repo,
+    id: uuid::Uuid,
+    model: Option<&crate::model::SharedModel>,
+) {
+    if let Err(error) = Index::for_repo(repo).and_then(|index| index.publish_memory(id, model)) {
+        eprintln!("nunc: memory {id} was saved; indexing pending: {error:#}");
+    }
+}
+
 impl<'a> Index<'a> {
     pub(crate) fn for_repo(repo: &'a Repo) -> Result<Self> {
         Ok(Self {

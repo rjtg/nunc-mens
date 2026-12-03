@@ -204,7 +204,7 @@ pub(crate) fn serve_with_search(
     publish().context("print server endpoint")?;
     let model = crate::model::SharedModel::default();
     watch::during_capture(repo, &model, || {
-        let mut capture = || read_frames(&mut pipe, &stop, &boundary, repo, &runtime);
+        let mut capture = || read_frames(&mut pipe, &stop, &boundary, repo, &runtime, &model);
         if let Some(endpoint) = &endpoint {
             endpoint.during_capture(repo, &model, &stop, capture)
         } else {
@@ -219,6 +219,7 @@ fn read_frames(
     boundary: &Boundary,
     repo: &Repo,
     runtime: &Runtime,
+    model: &crate::model::SharedModel,
 ) -> Result<()> {
     let mut parser = Parser::new(boundary);
     let mut bytes = [0; 16 * 1024];
@@ -244,6 +245,7 @@ fn read_frames(
                         entries::persist_with_metadata(repo, &frame.body, frame.metadata)
                     }) {
                         Ok(receipt) => {
+                            crate::index::publish_captured(repo, receipt.id, Some(model));
                             let _ = writeln!(
                                 io::stdout().lock(),
                                 "Saved {} {}",

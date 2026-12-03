@@ -52,6 +52,19 @@ The 100,000-chunk exact-file keyword trial repeated the same request 100 times p
 
 Median freshness was 731.8 ms with the watcher active and 742.0 ms with it disabled. The two distributions overlap. The trial establishes the cost of checking the full source snapshot for this narrow query. Its p99 describes this run and workload. [Exact-file tail data](../benchmarks/performance/results/watcher-isolation-tail-linux-x86_64.jsonl.gz)
 
+### Published-snapshot policy
+
+The same unchanged 100,000-chunk fixture was used to compare the shipping resident default with explicit `--freshness full`. Each condition ran one first request and ten repeats of an exact-file keyword query. The same optimized binary served all requests. All 44 responses were byte-identical.
+
+| Watcher | Policy | Warm median | Warm maximum |
+| --- | --- | ---: | ---: |
+| On | Full | 744.0 ms | 794.0 ms |
+| Off | Full | 767.7 ms | 792.0 ms |
+| Off | Published snapshot | 24.9 ms | 26.2 ms |
+| Off | Profiling bypass | 24.8 ms | 25.8 ms |
+
+With the watcher disabled, the full freshness stage took a median 748.1 ms. The default resident policy emitted no freshness stage and needed no profiling bypass. This isolated trial measures a narrow query against an already published snapshot. It does not measure source publication lag. [Published-snapshot data](../benchmarks/performance/results/published-snapshot-100000-linux-x86_64.jsonl.gz)
+
 ## Batch update with queued readers
 
 A separate fixture held 419 chunks from source files with 1–16 headings. The batch changed one file, added one, and deleted one. Unchanged explicit reindex held the ledger for 4.26 ms, embedded nothing, and took 1.96 seconds overall. The changed reindex embedded two chunks and deleted two. In the deliberate overlap trial, the harness held a shared index lock until four socket clients were queued behind the reindex's exclusive ledger lock.

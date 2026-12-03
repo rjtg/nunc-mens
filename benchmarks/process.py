@@ -1,9 +1,17 @@
 """Shared Linux CLI measurements for the benchmark scripts."""
 
+from functools import lru_cache
 import os
 import subprocess
 import tempfile
 import time
+
+
+@lru_cache(maxsize=None)
+def full_freshness_args(binary):
+    """Keep freshness benchmarks comparable with binaries predating the policy flag."""
+    help_text = subprocess.check_output([binary, "search", "--help"])
+    return ("--freshness", "full") if b"--freshness" in help_text else ()
 
 
 def measure_command(command, cwd, env):

@@ -26,8 +26,8 @@ def read_profile(stderr):
     return stages
 
 
-def execute(binary, repo, env, mode, query, remote=False):
-    command = [binary, "search", "--mode", mode, "--json", *query["args"]]
+def execute(binary, repo, env, mode, query, remote=False, freshness_args=()):
+    command = [binary, "search", "--mode", mode, "--json", *freshness_args, *query["args"]]
     if remote:
         command.append("--server")
     command.extend(["--", query["query"]])

@@ -9,6 +9,7 @@ import time
 
 from benchmarks.performance.resident import resident
 from benchmarks.performance.run import MODES, environment, execute
+from benchmarks.process import full_freshness_args
 
 
 CONDITIONS = (
@@ -40,6 +41,10 @@ def compare(args, emit):
     })
     cases = json.loads((args.repo / "queries.json").read_text(encoding="utf-8"))
     references = {}
+    full = full_freshness_args(args.nunc)
+    conditions = [(label, ablation, full) for label, ablation in CONDITIONS]
+    if full:
+        conditions.append(("published-snapshot", {"NUNC_PROFILE_NO_WATCH": "1"}, ()))
     for mode in args.mode:
         probes = [
             case for case in cases
@@ -48,7 +53,7 @@ def compare(args, emit):
         probes = probes[:args.topics * len(args.scope)]
         if len(probes) != args.topics * len(args.scope):
             raise ValueError("query fixture lacks requested topics or scopes")
-        for label, ablation in CONDITIONS:
+        for label, ablation, freshness in conditions:
             rows = []
             with resident(args.nunc, args.repo, {**env, **ablation}) as server:
                 for index, case in enumerate(probes):
@@ -57,7 +62,9 @@ def compare(args, emit):
                     for sample in range(args.samples + 1):
                         phase = "repeat" if sample else ("cold" if index == 0 else "first")
                         started_ns = time.time_ns()
-                        out, _, measurement = execute(args.nunc, args.repo, env, mode, query, remote=True)
+                        out, _, measurement = execute(
+                            args.nunc, args.repo, env, mode, query, remote=True, freshness_args=freshness,
+                        )
                         if not measurement["hits"]:
                             raise ValueError("expected current results from an unchanged index")
                         key = (mode, index)
@@ -72,6 +79,10 @@ def compare(args, emit):
             for row, (timing, cache) in zip(rows, server.profiles(mode, len(rows))):
                 if cache is not None and cache["hit"] != (row["phase"] == "repeat"):
                     raise ValueError("unexpected embedding cache state")
+                if label == "published-snapshot" and "freshness" in timing:
+                    raise ValueError("published-snapshot search performed freshness work")
+                if label in ("watch", "no-watch") and "freshness" not in timing:
+                    raise ValueError("full freshness did not report its timing")
                 emit({**row, "stages_ns": timing, "query_cache": cache})
             sync = [
                 json.loads(line.removeprefix(b"nunc-sync "))

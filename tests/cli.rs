@@ -2275,6 +2275,50 @@ fn freshness_detects_changed_sources_with_restored_mtime_and_handles_legacy_inde
 }
 
 #[test]
+fn socket_search_freshness_uses_published_snapshot_by_default() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let source = fixture.repo.join("reference.md");
+    fs::write(&source, "Published WriterLock revision.")?;
+    fixture.run(&["init", "--source", "reference.md"])?;
+    fixture.run(&["reindex", "--keyword-only"])?;
+    fs::write(&source, "A new durable revision has a different length.")?;
+    // The isolated model cache prevents the watcher from publishing a newer projection.
+    let mut server = Server::start(&fixture, &["--search-socket"])?;
+    let args = [
+        "search",
+        "--mode",
+        "keyword",
+        "--json",
+        "--explain",
+        "WriterLock",
+    ];
+    let search = |flags: &[&str]| fixture.json(&[args.as_slice(), flags].concat());
+    let resident = search(&["--server"])?;
+    assert_eq!(resident["pipeline"]["index_freshness"], "unchecked");
+    assert_eq!(resident["warnings"], serde_json::json!([]));
+    assert_eq!(resident["results"][0]["path"], "reference.md");
+    let standalone = search(&[])?;
+    assert_eq!(standalone["pipeline"]["index_freshness"], "stale");
+    assert_eq!(standalone["warnings"].as_array().map(Vec::len), Some(1));
+    assert_eq!(standalone["results"], resident["results"]);
+    assert_eq!(search(&["--server", "--freshness", "full"])?, standalone);
+
+    let path = fixture.local().join("config.toml");
+    let mut config: toml::Table = toml::from_str(&fs::read_to_string(&path)?)?;
+    config
+        .entry("search")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .context("search configuration is not a table")?
+        .insert("freshness".into(), toml::Value::String("full".into()));
+    fs::write(path, toml::to_string(&config)?)?;
+    assert_eq!(search(&["--server"])?, standalone);
+    assert_eq!(search(&["--server", "--freshness", "off"])?, resident);
+    server.stop()?;
+    Ok(())
+}
+
+#[test]
 fn socket_search_preserves_formats_visibility_and_rebuilds() -> Result<()> {
     let fixture = Fixture::new()?;
     let note = fixture.log_id("WriterLock guards commit publication")?;
@@ -2293,7 +2337,14 @@ fn socket_search_preserves_formats_visibility_and_rebuilds() -> Result<()> {
         &["--format", "markdown", "--explain"],
         &["--context", "parent", "--max-tokens", "800"],
     ] {
-        let mut args = vec!["search", "--mode", "keyword", "WriterLock"];
+        let mut args = vec![
+            "search",
+            "--mode",
+            "keyword",
+            "--freshness",
+            "full",
+            "WriterLock",
+        ];
         args.extend_from_slice(format);
         let ordinary = fixture.run(&args)?;
         args.push("--server");

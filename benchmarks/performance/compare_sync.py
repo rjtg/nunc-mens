@@ -14,7 +14,7 @@ import time
 
 from benchmarks.performance.resident import resident
 from benchmarks.performance.run import environment
-from benchmarks.process import measure_command
+from benchmarks.process import full_freshness_args, measure_command
 
 
 SYNC_PREFIX = b"nunc-sync "
@@ -216,9 +216,10 @@ def compare(args, scratch, emit):
     index_lock, = state.glob("*/index.lock")
     ledger_lock = repo / ".nunc/memory.lock"
 
+    command = [args.nunc, "search", "--server", "--mode", "keyword", "--json",
+               *full_freshness_args(args.nunc), "--source", "docs", "--", "SourceSyncProbe"]
+
     def query(allow_stale=False):
-        command = [args.nunc, "search", "--server", "--mode", "keyword", "--json",
-                   "--source", "docs", "--", "SourceSyncProbe"]
         started_ns = time.time_ns()
         out, _, timing = measure_command(command, repo, env)
         finished_ns = time.time_ns()

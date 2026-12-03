@@ -39,6 +39,8 @@ Run `nunc watch` in the foreground to keep registered sources and memories index
 
 Use `nunc sync --source-file docs/decisions/storage.md` to publish a specific source before searching. Directory and Git worktree selections are also available. [Source sync reference](docs/CLI.md#publish-registered-sources)
 
+Resident search reads the latest published index by default. Add `--freshness full` to check for unpublished changes and report a warning. [Persistent search reference](docs/CLI.md#persistent-search)
+
 Use `nunc sync --journal` to recover pending notes while keeping the currently published sources. [Journal recovery](docs/CLI.md#recover-journal-changes)
 
 Use `nunc write --meta author=codex "Record a decision"` to attach user-supplied provenance. Add `--filter author=codex` to a search to limit ranking to matching entries. [Metadata reference](docs/CLI.md#filter-by-entry-metadata)

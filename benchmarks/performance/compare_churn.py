@@ -12,7 +12,7 @@ from benchmarks.performance.compare_sync import prepare, SYNC_PREFIX
 from benchmarks.performance.generate import generate
 from benchmarks.performance.resident import resident
 from benchmarks.performance.run import environment
-from benchmarks.process import measure_command
+from benchmarks.process import full_freshness_args, measure_command
 
 
 PATTERNS = {
@@ -72,7 +72,7 @@ def run_trial(args, temp, emit):
     max_generation = PATTERNS[args.pattern][0]
     command = [
         args.nunc, "search", "--server", "--mode", "keyword", "--json",
-        "--source-file", "docs/shared.md", "--", "ChurnMarker",
+        *full_freshness_args(args.nunc), "--source-file", "docs/shared.md", "--", "ChurnMarker",
     ]
 
     def query():

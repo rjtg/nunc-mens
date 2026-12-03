@@ -139,8 +139,10 @@ before interpreting percentiles. Filesystem caches stay warm.
 snapshot preparation, passage inference and SQLite commit when those stages
 run. The elapsed stages can nest and should be compared individually. The
 optional bypass switches require `NUNC_SEARCH_PROFILE=1` and a build compiled
-with `search-profile`. The no-freshness experiment treats the prebuilt snapshot
-as current. Use it only with the unchanged fixture.
+with `search-profile`. Use the no-freshness experiment only with an unchanged
+fixture. When the binary supports `--freshness`, the historic conditions request
+`full` explicitly. A fourth condition disables the watcher and uses the
+production resident default without the profiling bypass.
 
 [Observed results and remaining experiments](../../docs/BENCHMARK_WATCHER.md)
 

@@ -85,11 +85,20 @@ pub(crate) enum Sort {
     Recent,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum FreshnessMode {
+    Off,
+    Full,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Settings {
     pub recency_boost: f64,
     pub half_life_days: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub freshness: Option<FreshnessMode>,
 }
 
 impl Default for Settings {
@@ -97,6 +106,7 @@ impl Default for Settings {
         Self {
             recency_boost: 0.0,
             half_life_days: 90.0,
+            freshness: None,
         }
     }
 }
@@ -117,6 +127,7 @@ impl Settings {
 
 pub(crate) struct Options<'a> {
     pub mode: Mode,
+    pub freshness: Option<FreshnessMode>,
     pub limit: usize,
     pub kind: Option<Kind>,
     pub sources: &'a [PathBuf],
@@ -789,33 +800,42 @@ pub(crate) fn search_with(
         None => (best.into_iter().map(|item| item.hit).collect(), None),
     };
     drop(context);
+    let freshness_mode = options.freshness.or(settings.freshness).unwrap_or({
+        if shared_model.is_some() {
+            FreshnessMode::Off
+        } else {
+            FreshnessMode::Full
+        }
+    });
+    let verify = matches!(freshness_mode, FreshnessMode::Full)
+        && !(shared_model.is_some() && profile::ablation("NUNC_PROFILE_NO_FRESHNESS"));
     let digest = reader.digest.clone();
-    let stored_freshness = reader.freshness()?;
+    let baseline = verify.then(|| reader.freshness()).transpose()?;
     drop(reader);
     checkpoint()?;
-    let current = profile::measure(Stage::Freshness, || {
-        if shared_model.is_some() && profile::ablation("NUNC_PROFILE_NO_FRESHNESS") {
-            return Ok(true);
-        }
-        snapshot_is_current(
-            repo,
-            &guard.ledger,
-            &digest,
-            stored_freshness.as_deref(),
-            || {
-                // Reopen only on mismatch and never pair a new index manifest with older results.
-                if let Some(reader) = index.read_mode(MODEL, false, false, read_cache)?
-                    && reader.digest == digest
-                {
-                    return reader.input_manifest();
-                }
-                Ok(None)
-            },
-        )
+    let current = baseline.map(|stored_freshness| {
+        profile::measure(Stage::Freshness, || {
+            snapshot_is_current(
+                repo,
+                &guard.ledger,
+                &digest,
+                stored_freshness.as_deref(),
+                || {
+                    // Reopen only on mismatch and never pair a new manifest with older results.
+                    if let Some(reader) = index.read_mode(MODEL, false, false, read_cache)?
+                        && reader.digest == digest
+                    {
+                        return reader.input_manifest();
+                    }
+                    Ok(None)
+                },
+            )
+        })
     });
     let (freshness, warning) = match current {
-        Ok(true) => ("current", None),
-        Ok(false) => (
+        None => ("unchecked", None),
+        Some(Ok(true)) => ("current", None),
+        Some(Ok(false)) => (
             "stale",
             Some(
                 if options.mode == Mode::Keyword {
@@ -826,7 +846,7 @@ pub(crate) fn search_with(
                 .to_owned(),
             ),
         ),
-        Err(error) => (
+        Some(Err(error)) => (
             "unknown",
             Some(format!("Cannot verify index freshness: {error:#}")),
         ),
@@ -948,6 +968,7 @@ mod tests {
         let roots = ["docs".into(), "other/file".into()];
         let options = Options {
             mode: Mode::Semantic,
+            freshness: None,
             limit: 1,
             kind: None,
             sources: &["./docs/design/".into(), "./.nunc/entries/".into()],

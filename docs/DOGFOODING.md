@@ -347,3 +347,11 @@ An isolated repository initialized an offline journal with `nunc sync --journal 
 During 48 sustained replacements of one file in the varied 419-chunk fixture, four concurrent keyword clients observed the final revision. Adaptive submission published and embedded once. Immediate submission published and embedded four times. The recorded final visibility lag was 0.71 seconds and 0.73 seconds respectively. All four scale fixtures reached their final source generation. The 100,000-chunk run measured 5.28 seconds of final visibility lag and 87.30 ms of ledger hold in the publication cycle. Its 16 query samples provide coarse tail estimates. [Scheduler trials](SOURCE_SYNC.md#adaptive-watcher-trials)
 
 Formatting and both Clippy configurations passed. The default and profiling suites passed 102 and 103 tests respectively. Two real-model watcher tests passed, including branch switches, restarts, and a source update while a corrupted journal entry prevented recovery. All 13 Python checks passed.
+
+## Published-snapshot search
+
+An isolated Git repository captured the decision through `nunc log` and embedded it once through `nunc reindex --no-progress`. The paraphrased query `nunc search --freshness off --explain --json 'Why can socket retrieval skip visiting every file on disk?'` returned the saved entry as the first hit with cosine similarity 0.8334 and reported `unchecked`.
+
+The socket integration test edited a registered file while a keyword index and empty model cache kept the previous revision published. Default resident search returned the old hit with no warning. Both standalone and explicit socket `--freshness full` returned the same hit and a stale warning. Editing repository config changed the resident default without a restart, and explicit `--freshness off` overrode it. On the unchanged 100,000-chunk fixture, all 44 benchmark responses matched and the warm exact-file keyword median dropped from 767.7 ms to 24.9 ms with the watcher off. [Published-snapshot comparison](BENCHMARK_WATCHER.md#published-snapshot-policy)
+
+Formatting and both Clippy configurations passed. The default and profiling Rust suites passed 103 and 104 tests respectively. The opt-in socket test passed with the real multilingual model, including archive and forget visibility. All 13 Python checks passed.

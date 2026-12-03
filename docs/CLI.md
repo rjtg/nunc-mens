@@ -146,6 +146,10 @@ The client and server share search options and rendering for text, JSON, Markdow
 
 The server can reuse a semantic query vector when the exact query text repeats in the same model session. Ranking, source selection and visibility are evaluated for every request. The cache stays in process memory and is discarded on model reload or server exit.
 
+Ranked searches accept `--freshness off|full`. By default, resident search uses `off` and reads the last committed projection without scanning the journal or registered source tree for changes. Standalone search defaults to `full`, which checks the durable inputs and warns when results may be stale. Set `freshness = "off"` or `freshness = "full"` under `[search]` in `.nunc/config.toml` to override both defaults. An explicit command-line option takes precedence. The resident process reads the current repository configuration for each search.
+
+Both policies apply current archive and forget rules. With `off`, explanations report `pipeline.index_freshness = "unchecked"`. With `full`, the result still comes from the published projection and a warning can accompany it. Run `nunc sync --source-file <path>` or `nunc reindex` to publish changes before searching.
+
 Closing the connection cancels queued work and stops active work at search checkpoints. An ONNX operation, SQLite operation, or snapshot read in progress may finish before the next checkpoint. The endpoint shares the [read-after-write contract](#read-after-write-across-processes). Use a successful reindex when a caller needs the next query to consider a durable write.
 
 ### Keyword search
@@ -192,7 +196,7 @@ nunc search "SQLite concurrency" --source .nunc/entries/
 
 Paths are relative to the worktree root, even from a subdirectory. A directory passed to `--source` matches recursively by path components. An existing file passed to `--source` or `--source-file` matches exactly. Repeated directory and file filters form a union applied before ranking and limiting. Use `--source .nunc/entries/` to include memories alongside selected project documents. `--type memory` still works on its own.
 
-Choose paths inside a registered source. Absolute paths, parent traversal, symlinks, special files and directories passed to `--source-file` are rejected. An existing empty directory yields no results. A deleted path remains usable while matching rows exist in the stale index, with a freshness warning. Once reindex removes those rows, that missing path produces an error.
+Choose paths inside a registered source. Absolute paths, parent traversal, symlinks, special files and directories passed to `--source-file` are rejected. An existing empty directory yields no results. A deleted path remains usable while matching rows exist in the stale index. With `--freshness full`, the search also reports a freshness warning. Once reindex removes those rows, that missing path produces an error.
 
 - `--context chunk` returns the matched slice and is the default. `section` returns its enclosing Markdown section up to the next heading. `parent` returns the original full note body or source file. For plain text, section context is the full file. These options change the returned text while ranking the same chunks.
 - `--sort semantic` orders by the selected mode's final relevance score. `--sort recent` uses the original timestamp first, then score, with undated sources last. Exact ties use the stable chunk ID.
@@ -200,7 +204,7 @@ Choose paths inside a registered source. Absolute paths, parent traversal, symli
 - `--explain` exposes the matched text, provenance, chunk strategy, context, sort, recency contribution and final score. Semantic evidence includes cosine and the model ID, revision and dimensions. The CLI takes one reference time per search.
 - `--raw` includes archived and undone memories. Forgotten entries are excluded in every context.
 
-`--json` returns `mode_used`, `repo_id`, `warnings` and `results`. The original hit fields are retained. `matched_chunk` adds its ID, parent ID, chunk and parent SHA-256, heading hierarchy, one-based inclusive lines and zero-based half-open byte range. Memory locations are relative to the body after front matter. Memory rows keep their parent UUID as `id`. Git results include original commit provenance under `git` and `entry_kind: "git-commit"`. Memory rows expose status, optional archive target and originating source IDs. Search reports stale or unverifiable snapshots in `warnings`.
+`--json` returns `mode_used`, `repo_id`, `warnings` and `results`. The original hit fields are retained. `matched_chunk` adds its ID, parent ID, chunk and parent SHA-256, heading hierarchy, one-based inclusive lines and zero-based half-open byte range. Memory locations are relative to the body after front matter. Memory rows keep their parent UUID as `id`. Git results include original commit provenance under `git` and `entry_kind: "git-commit"`. Memory rows expose status, optional archive target and originating source IDs. With `--freshness full`, search reports stale or unverifiable snapshots in `warnings`.
 
 ### Diagnose retrieval
 

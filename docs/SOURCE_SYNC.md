@@ -2,7 +2,7 @@
 
 ## Current boundaries
 
-The active ledger governs memory visibility. Capture writes a durable Markdown entry under the ledger lock. FIFO delivery acknowledges transport, and the server persists complete frames. The whole-repository watcher and explicit reindex reconcile journal entries and registered sources. Searches share the ledger and index locks while obtaining a consistent projection, then compare registered inputs against the published manifest. The idle benchmarks attributed most of the large narrow-query latency to this independent freshness check. Coordinated source publication also showed that a blocked resident request can delay requests behind it. [Isolation benchmark](BENCHMARK_WATCHER.md)
+The active ledger governs memory visibility. Capture writes a durable Markdown entry under the ledger lock. FIFO delivery acknowledges transport, and the server persists complete frames. The whole-repository watcher and explicit reindex reconcile journal entries and registered sources. Searches share the ledger and index locks while obtaining a consistent projection. Full freshness checking also compares registered inputs against the published manifest. The idle benchmarks attributed most of the large narrow-query latency to this independent check. Coordinated source publication showed that a blocked resident request can delay requests behind it. [Isolation benchmark](BENCHMARK_WATCHER.md)
 
 ## Scoped publication
 
@@ -26,7 +26,7 @@ Consolidation and bounded Git imports use journal recovery after writing their d
 ## Next stages
 
 - Verify the default scheduler across large fixtures and compare threshold choices. Journal recovery and source scheduling run as separate passes. The source pass compares the durable projection with current paths and metadata, using one fingerprint for the outstanding paths and their observed revisions. Repeated edits reset the quiet interval and keep the first observation time. The scheduler clears an outstanding batch after publication or after the paths match the index again. The current thresholds are two seconds quiet, six seconds maximum pending age, eight files and 128 KiB estimated by file sizes.
-- Add a resident search policy for reading the latest published external snapshot. Preserve the existing journal visibility rules and explicit freshness diagnostics. Measure optional hit-only checks separately from publication. [Freshness and hook issue](https://github.com/rjtg/nunc-mens/issues/49)
+- Resident searches now read the last committed projection by default and always apply live journal visibility rules. Use `--freshness full` to retain the full-tree warning behavior. Hit-only freshness and Git hook triggers remain separate work. [Freshness and hook issue](https://github.com/rjtg/nunc-mens/issues/49)
 - Compare thresholds on the existing benchmark fixtures across scales, idle polls, sustained edits and overlapping search. Record freshness lag and p50/p95/p99 as well as model time, lock wait and hold, and embeddings computed. Use the results to choose defaults. [Scale harness](../benchmarks/performance/README.md)
 
 ## Scoped watcher comparison

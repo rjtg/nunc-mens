@@ -433,6 +433,9 @@ struct SearchArgs {
     /// Use the running repository search socket.
     #[arg(long)]
     server: bool,
+    /// Validate the index against disk (standalone default) or read the published snapshot (server default).
+    #[arg(long, value_enum)]
+    freshness: Option<search::FreshnessMode>,
     /// Save sanitized retrieval evidence locally and print its query ID on stderr.
     #[arg(long)]
     record_feedback: bool,
@@ -820,6 +823,7 @@ fn render_search(
 ) -> Result<()> {
     let SearchArgs {
         server: _,
+        freshness,
         record_feedback,
         feedback_case,
         feedback_category,
@@ -848,6 +852,7 @@ fn render_search(
     let metadata_filter = entries::parse_metadata(metadata_filter.iter().map(String::as_str))?;
     let options = search::Options {
         mode,
+        freshness,
         limit: limit as usize,
         kind,
         sources: &source,
@@ -873,6 +878,7 @@ fn render_search(
     checkpoint()?;
     if query.is_empty() && similar_to.is_none() {
         ensure!(!record_feedback, "feedback requires a ranked search");
+        ensure!(freshness.is_none(), "freshness requires a ranked search");
         ensure!(
             options.time.restricted(),
             "provide a query, an example or a date filter"
@@ -1400,6 +1406,7 @@ fn consolidate(repo: &Repo, command: Consolidation) -> Result<()> {
                 search::Query::Text(&query.join(" ")),
                 search::Options {
                     mode: search::Mode::Semantic,
+                    freshness: None,
                     limit: limit as usize,
                     kind: Some(Kind::Memory),
                     sources: &[],

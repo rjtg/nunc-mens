@@ -989,6 +989,128 @@ fn foreground_watch_validates_scope_and_waits_for_a_missing_model() -> Result<()
 }
 
 #[test]
+fn sync_validates_selection_before_loading_the_model() -> Result<()> {
+    let fixture = Fixture::new()?;
+    fs::create_dir(fixture.repo.join("docs"))?;
+    fs::write(fixture.repo.join("docs/one.md"), "Source marker\n")?;
+    fixture.git(&["add", "docs"])?;
+    fixture.git(&["commit", "-m", "Register fixture files"])?;
+    fixture.run(&["init", "--source", "docs"])?;
+    for (args, message) in [
+        (
+            &["sync", "--source-file", "docs"][..],
+            "--source-file requires a file",
+        ),
+        (
+            &["sync", "--source-dir", "docs/one.md"][..],
+            "--source-dir requires a directory",
+        ),
+        (
+            &["sync", "--source-file", "elsewhere.md"][..],
+            "outside the registered sources",
+        ),
+        (
+            &["sync", "--source-file", "../outside.md"][..],
+            "repository-relative path",
+        ),
+        (
+            &["sync", "--from-git-commit", "no-such-commit"][..],
+            "resolve Git commit",
+        ),
+    ] {
+        let output = fixture.nunc(args).output()?;
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message));
+    }
+    for args in [
+        &["sync"][..],
+        &[
+            "sync",
+            "--source-file",
+            "docs/one.md",
+            "--source-dir",
+            "docs",
+        ][..],
+    ] {
+        assert_eq!(fixture.nunc(args).output()?.status.code(), Some(2));
+    }
+    let noop = fixture.json(&["sync", "--from-git-commit", "HEAD", "--json"])?;
+    assert_eq!(noop["documents"], 0);
+    assert_eq!(noop["deleted"], 0);
+    assert!(!fixture.cache.exists());
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the explicitly prepared ONNX model cache"]
+fn real_sync_publishes_files_directories_and_git_worktree_changes() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    fixture.cache = real_model_cache()?;
+    let docs = fixture.repo.join("docs");
+    fs::create_dir_all(docs.join("sub"))?;
+    fs::write(docs.join("a.md"), "OriginalMarker")?;
+    fs::write(docs.join("peer.md"), "PeerOldMarker")?;
+    fs::write(docs.join("sub/x.md"), "DeletedMarker")?;
+    fs::write(fixture.repo.join("outside.md"), "OutsideMarker")?;
+    fixture.git(&["add", "docs", "outside.md"])?;
+    fixture.git(&["commit", "-m", "Initial documents"])?;
+    let memory = fixture.log_id("ExistingMemoryMarker")?;
+    fixture.run(&["reindex", "--source", "docs"])?;
+    let paths = |query: &str| -> Result<Vec<String>> {
+        let report = fixture.json(&["search", "--mode", "keyword", "--json", query])?;
+        report["results"]
+            .as_array()
+            .context("missing search hits")?
+            .iter()
+            .map(|hit| {
+                hit["path"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .context("missing path")
+            })
+            .collect()
+    };
+
+    fs::write(docs.join("a.md"), "ExactMarker")?;
+    fs::write(docs.join("peer.md"), "PeerNewMarker")?;
+    let report = fixture.json(&[
+        "sync",
+        "--source-file",
+        "docs/a.md",
+        "--source-file",
+        "docs/a.md",
+        "--json",
+    ])?;
+    assert_eq!(report["embedded"], 1);
+    assert_eq!(paths("ExactMarker")?, ["docs/a.md"]);
+    assert!(paths("OriginalMarker")?.is_empty());
+    assert_eq!(paths("PeerOldMarker")?, ["docs/peer.md"]);
+    assert!(paths("PeerNewMarker")?.is_empty());
+
+    fs::remove_dir_all(docs.join("sub"))?;
+    fixture.run(&["sync", "--source-dir", "docs/sub/"])?;
+    assert!(paths("DeletedMarker")?.is_empty());
+    assert_eq!(paths("PeerOldMarker")?, ["docs/peer.md"]);
+
+    fixture.git(&["mv", "docs/a.md", "docs/renamed.md"])?;
+    fs::write(docs.join("renamed.md"), "CurrentWorktreeMarker")?;
+    fs::write(docs.join("untracked.md"), "UntrackedMarker")?;
+    fs::write(fixture.repo.join("outside.md"), "ChangedOutsideMarker")?;
+    fixture.run(&["sync", "--from-git-commit", "HEAD"])?;
+    assert_eq!(paths("CurrentWorktreeMarker")?, ["docs/renamed.md"]);
+    assert_eq!(paths("PeerNewMarker")?, ["docs/peer.md"]);
+    for absent in ["ExactMarker", "UntrackedMarker", "ChangedOutsideMarker"] {
+        assert!(paths(absent)?.is_empty(), "{absent} was published");
+    }
+    assert_eq!(
+        paths("ExistingMemoryMarker")?,
+        [format!(".nunc/entries/{memory}.md")]
+    );
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires the explicitly prepared ONNX model cache"]
 fn real_foreground_watch_reconciles_scopes_and_branch_switches() -> Result<()> {
     let mut fixture = Fixture::new()?;

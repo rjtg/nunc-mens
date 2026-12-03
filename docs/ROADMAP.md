@@ -28,7 +28,7 @@ The [#8 report](BENCHMARK_QMD.md) covers 306 measured queries over 16 documents 
 | --- | --- |
 | [#44](https://github.com/rjtg/nunc-mens/issues/44) | The [evidence benchmark design](BENCHMARK_EVIDENCE_PLAN.md) separates document ranking, delivered evidence, chunking, model choice, and output budgets. The corpus, harness, and measurements are follow-up work. |
 | [#48](https://github.com/rjtg/nunc-mens/issues/48) | The [measurements](BENCHMARK_WATCHER.md) cover 1,000–100,000 chunks, the entry-only control, exact-file tails, coordinated concurrent updates, sustained edits and recovery. Use the same trials for #47's short-lock prototype. |
-| [#47](https://github.com/rjtg/nunc-mens/issues/47), [#45](https://github.com/rjtg/nunc-mens/issues/45), [#49](https://github.com/rjtg/nunc-mens/issues/49) | Use #48 to evaluate adaptive source sync, explicit publication, and configurable search freshness. Keep journal capture and visibility guarantees distinct from publication of external sources. |
+| [#47](https://github.com/rjtg/nunc-mens/issues/47), [#45](https://github.com/rjtg/nunc-mens/issues/45), [#49](https://github.com/rjtg/nunc-mens/issues/49) | [Staged source publication](SOURCE_SYNC.md) supports manual file, directory and Git scopes and the scoped watcher. Separate journal publication from external scheduling, measure adaptive policy thresholds, and then expose explicit publication and configurable freshness. |
 | [#46](https://github.com/rjtg/nunc-mens/issues/46) | Evaluate hierarchical shards against existing scoped SQLite reconciliation and exact scoring. Establish a measurable benefit and a rebuild strategy before considering implementation. |
 
 ## Audit notes and risks

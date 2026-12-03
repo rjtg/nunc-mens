@@ -193,3 +193,15 @@ generations, edit-to-search latency, resident CPU and peak RSS. Sync profiles
 include elapsed stage totals and phase windows relative to the sync sample's
 start. A stage window spans its first and last invocation. Nested and repeated
 stage windows can overlap and should not be added together.
+
+## Scoped publication lock comparison
+
+Build separate `search-profile` executables for the 0.3.1 baseline and the staged publication revision. Give each build its own Cargo target directory so the copies come from the intended checkout. The runner constructs a throwaway Git repository, restores the baseline projection before each trial, then changes one file and starts the scoped watcher.
+
+```sh
+python3 -B -m benchmarks.performance.compare_scoped \
+  --before /path/to/0.3.1/nunc --after /path/to/current/nunc \
+  --model-cache "$NUNC_MODEL_CACHE_DIR" --samples 3 --output "$scratch/scoped.jsonl"
+```
+
+The runner rejects identical executables and verifies byte-identical keyword search output within each pair. [Results](../../docs/SOURCE_SYNC.md#scoped-watcher-comparison)

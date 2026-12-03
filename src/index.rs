@@ -1,5 +1,7 @@
 use crate::chunk::{self, Chunk, Strategy};
-use crate::documents::{Document, InputManifest, Kind, MatchedChunk, Provenance, Snapshot};
+use crate::documents::{
+    Document, InputManifest, Kind, MatchedChunk, Provenance, Snapshot, SourceScope,
+};
 use crate::entries::{Commit, EntryKind, UserMetadata};
 use crate::fs::{effective_uid, lockfile, private_dir, sync_dir};
 use crate::ledger::Guard;
@@ -11,6 +13,7 @@ use anyhow::{Context, Result, ensure};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension, Row, Transaction, params, params_from_iter,
 };
+use serde::Serialize;
 use std::collections::HashMap;
 use std::fs;
 use std::io;
@@ -20,9 +23,15 @@ use std::rc::Rc;
 
 #[path = "index_health.rs"]
 pub(crate) mod health;
+#[path = "index_source.rs"]
+mod source;
 
 const INDEX_NAME: &str = "index.sqlite3";
 const VERSION: u32 = 2;
+const SEEN_SCHEMA: &str = "
+    CREATE TEMP TABLE seen (id TEXT PRIMARY KEY) WITHOUT ROWID;
+    CREATE TEMP TABLE seen_parents (id TEXT PRIMARY KEY) WITHOUT ROWID;
+";
 const KEYWORD_SCHEMA: &str = "
     CREATE TABLE retrieval_state (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -122,7 +131,7 @@ pub(crate) struct PooledPassages {
     pub count: usize,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize)]
 pub(crate) struct Refresh {
     pub documents: usize,
     pub embedded: usize,
@@ -171,7 +180,7 @@ impl<'a> Index<'a> {
         full: bool,
         progress: Option<&Progress>,
     ) -> Result<Refresh> {
-        self.refresh_mode(embedder, full, false, None, progress)
+        self.refresh_mode(embedder, full, false, progress)
     }
 
     pub(crate) fn refresh_keyword(
@@ -179,7 +188,7 @@ impl<'a> Index<'a> {
         full: bool,
         progress: Option<&Progress>,
     ) -> Result<Refresh> {
-        self.refresh_mode(&mut KeywordLayout, full, true, None, progress)
+        self.refresh_mode(&mut KeywordLayout, full, true, progress)
     }
 
     pub(crate) fn refresh_scoped(
@@ -187,7 +196,7 @@ impl<'a> Index<'a> {
         embedder: &mut impl Embedder,
         scope: &Path,
     ) -> Result<Refresh> {
-        self.refresh_mode(embedder, false, false, Some(scope), None)
+        self.refresh_sources(embedder, &SourceScope::Tree(scope.to_path_buf()))
     }
 
     pub(crate) fn scoped_watch_is_current(
@@ -239,7 +248,6 @@ impl<'a> Index<'a> {
         embedder: &mut impl Embedder,
         full: bool,
         keyword_only: bool,
-        scope: Option<&Path>,
         progress: Option<&Progress>,
     ) -> Result<Refresh> {
         let guard = Guard::acquire(self.repo, true)?;
@@ -257,9 +265,8 @@ impl<'a> Index<'a> {
         let model = embedder.model();
         let mut update = || -> Result<Refresh> {
             if full || !existing {
-                let snapshot = profile::measure(Stage::SyncPrepare, || match scope {
-                    Some(scope) => Snapshot::read_scoped(self.repo, scope, None),
-                    None => Snapshot::read_with_progress(self.repo, progress),
+                let snapshot = profile::measure(Stage::SyncPrepare, || {
+                    Snapshot::read_with_progress(self.repo, progress)
                 })?;
                 self.rebuild(&path, snapshot, embedder, existing, keyword_only, progress)
             } else {
@@ -267,10 +274,6 @@ impl<'a> Index<'a> {
                 let version: u32 =
                     connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
                 if version == 1 {
-                    ensure!(
-                        scope.is_none(),
-                        "run nunc reindex before watching a source in a legacy index"
-                    );
                     drop(connection);
                     let snapshot = profile::measure(Stage::SyncPrepare, || {
                         Snapshot::read_with_progress(self.repo, progress)
@@ -285,17 +288,8 @@ impl<'a> Index<'a> {
                     );
                 }
                 let digest = check(&connection, self.repo, model)?;
-                let snapshot = profile::measure(Stage::SyncPrepare, || match scope {
-                    Some(scope) => {
-                        ensure!(
-                            semantic_ready(&connection)?,
-                            "run nunc reindex before watching a source in an index with pending embeddings"
-                        );
-                        let manifest = input_manifest(&connection, &digest)?
-                            .context("run nunc reindex to populate the source manifest")?;
-                        Snapshot::read_scoped(self.repo, scope, Some(manifest))
-                    }
-                    None => Snapshot::read_with_progress(self.repo, progress),
+                let snapshot = profile::measure(Stage::SyncPrepare, || {
+                    Snapshot::read_with_progress(self.repo, progress)
                 })?;
                 if digest == snapshot.digest && (keyword_only || semantic_ready(&connection)?) {
                     reindex_progress::step(progress, Phase::Saving)?;
@@ -344,11 +338,7 @@ impl<'a> Index<'a> {
     ) -> Result<Refresh> {
         let temporary = tempfile::NamedTempFile::new_in(&self.dir)?;
         let report = {
-            let mut connection = open(temporary.path(), false)?;
-            let transaction = connection.transaction()?;
-            transaction.execute_batch(SCHEMA)?;
-            transaction.pragma_update(None, "user_version", VERSION)?;
-            profile::measure(Stage::SyncCommit, || transaction.commit())?;
+            let mut connection = new_index(temporary.path())?;
             update_rows(
                 &mut connection,
                 snapshot,
@@ -358,6 +348,17 @@ impl<'a> Index<'a> {
                 progress,
             )?
         };
+        reindex_progress::step(progress, Phase::Saving)?;
+        self.publish_replacement(temporary, path, existing)?;
+        Ok(report)
+    }
+
+    fn publish_replacement(
+        &self,
+        temporary: tempfile::NamedTempFile,
+        path: &Path,
+        existing: bool,
+    ) -> Result<()> {
         temporary.as_file().sync_all()?;
         // A crashed rollback journal belongs to the old inode and must be recovered
         // before publishing a new inode at that name.
@@ -373,10 +374,9 @@ impl<'a> Index<'a> {
                 fs::remove_file(&journal).context("remove the inactive SQLite rollback journal")?;
             }
         }
-        reindex_progress::step(progress, Phase::Saving)?;
         temporary.persist(path)?;
         sync_dir(&self.dir)?;
-        Ok(report)
+        Ok(())
     }
 
     pub(crate) fn purge(&self, ids: impl Iterator<Item = uuid::Uuid>) -> Result<()> {
@@ -634,6 +634,15 @@ fn open(path: &Path, read_only: bool) -> Result<Connection> {
     )?)
 }
 
+fn new_index(path: &Path) -> Result<Connection> {
+    let mut connection = open(path, false)?;
+    let transaction = connection.transaction()?;
+    transaction.execute_batch(SCHEMA)?;
+    transaction.pragma_update(None, "user_version", VERSION)?;
+    profile::measure(Stage::SyncCommit, || transaction.commit())?;
+    Ok(connection)
+}
+
 fn check(conn: &Connection, repo: &Repo, model: Model) -> Result<String> {
     let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     ensure!(
@@ -693,12 +702,7 @@ fn update_rows(
     ensure_keyword_schema(&transaction)?;
     transaction.execute_batch(METADATA_SCHEMA)?;
     let mut complete = !keyword_only || semantic_ready(&transaction)?;
-    transaction.execute_batch(
-        "
-        CREATE TEMP TABLE seen (id TEXT PRIMARY KEY) WITHOUT ROWID;
-        CREATE TEMP TABLE seen_parents (id TEXT PRIMARY KEY) WITHOUT ROWID;
-    ",
-    )?;
+    transaction.execute_batch(SEEN_SCHEMA)?;
     let mut report = Refresh::default();
     let layout_key = hash(&serde_json::to_vec(&snapshot.chunking)?);
     let offline_key = offline_layout_key(&snapshot.chunking)?;
@@ -743,16 +747,12 @@ fn update_rows(
                     chunk::layout(&parent.text, parent.markdown, &settings, embedder)
                 })
                 .with_context(|| format!("chunk {}", parent.provenance.path))?;
-                transaction.execute(
-                    "INSERT OR REPLACE INTO parents VALUES (?1,?2,?3,?4,?5,?6)",
-                    params![
-                        id,
-                        parent.text,
-                        parent.hash,
-                        key,
-                        serde_json::to_string(&layout)?,
-                        origin
-                    ],
+                write_parent(
+                    &transaction,
+                    parent,
+                    key,
+                    &serde_json::to_string(&layout)?,
+                    &origin,
                 )?;
                 layout
             }
@@ -764,13 +764,7 @@ fn update_rows(
         let mut changed = Vec::new();
         for data in chunk_rows(parent, &layout)? {
             transaction.execute("INSERT INTO seen VALUES (?1)", [&data.provenance.id])?;
-            let existing: Option<Vec<u8>> = transaction
-                .query_row(
-                    "SELECT vector FROM documents WHERE hash=?1 AND length(vector)>0 LIMIT 1",
-                    [&data.provenance.content_hash],
-                    |row| row.get(0),
-                )
-                .optional()?;
+            let existing = stored_vector(&transaction, &data.provenance.content_hash)?;
             if let Some(vector) = existing {
                 report.reused += 1;
                 store(&transaction, parent, &data, &vector)?;
@@ -798,16 +792,7 @@ fn update_rows(
     }
     reindex_progress::step(progress, Phase::Saving)?;
     if let Some(affected) = &snapshot.affected_parents {
-        let mut chunks = transaction.prepare_cached(
-            "DELETE FROM documents WHERE parent_id=?1 AND id NOT IN (SELECT id FROM seen)",
-        )?;
-        let mut parents = transaction.prepare_cached(
-            "DELETE FROM parents WHERE id=?1 AND id NOT IN (SELECT id FROM seen_parents)",
-        )?;
-        for id in affected {
-            report.deleted += chunks.execute([id])?;
-            parents.execute([id])?;
-        }
+        report.deleted = delete_scoped(&transaction, affected)?;
     } else {
         report.deleted = transaction.execute(
             "DELETE FROM documents WHERE id NOT IN (SELECT id FROM seen)",
@@ -818,6 +803,65 @@ fn update_rows(
             [],
         )?;
     }
+    write_projection(&transaction, &snapshot, repo, model, complete)?;
+    reindex_progress::step(progress, Phase::Saving)?;
+    profile::measure(Stage::SyncCommit, || transaction.commit())?;
+    Ok(report)
+}
+
+fn write_parent(
+    tx: &Transaction<'_>,
+    parent: &Document,
+    key: &str,
+    layout: &str,
+    origin: &str,
+) -> Result<()> {
+    tx.execute(
+        "INSERT OR REPLACE INTO parents VALUES (?1,?2,?3,?4,?5,?6)",
+        params![
+            parent.provenance.id,
+            parent.text,
+            parent.hash,
+            key,
+            layout,
+            origin
+        ],
+    )?;
+    Ok(())
+}
+
+fn stored_vector(connection: &Connection, hash: &str) -> Result<Option<Vec<u8>>> {
+    Ok(connection
+        .prepare_cached("SELECT vector FROM documents WHERE hash=?1 AND length(vector)>0 LIMIT 1")?
+        .query_row([hash], |row| row.get(0))
+        .optional()?)
+}
+
+fn delete_scoped(
+    transaction: &Transaction<'_>,
+    affected: &std::collections::BTreeSet<String>,
+) -> Result<usize> {
+    let mut chunks = transaction.prepare_cached(
+        "DELETE FROM documents WHERE parent_id=?1 AND id NOT IN (SELECT id FROM seen)",
+    )?;
+    let mut parents = transaction.prepare_cached(
+        "DELETE FROM parents WHERE id=?1 AND id NOT IN (SELECT id FROM seen_parents)",
+    )?;
+    let mut deleted = 0;
+    for id in affected {
+        deleted += chunks.execute([id])?;
+        parents.execute([id])?;
+    }
+    Ok(deleted)
+}
+
+fn write_projection(
+    transaction: &Transaction<'_>,
+    snapshot: &Snapshot,
+    repo: &Repo,
+    model: Model,
+    complete: bool,
+) -> Result<()> {
     transaction.execute(
         "UPDATE retrieval_state SET semantic_ready=?1 WHERE singleton=1",
         [complete],
@@ -833,10 +877,7 @@ fn update_rows(
             serde_json::to_string(&snapshot.chunking.strategy)?
         ],
     )?;
-    store_search_metadata(&transaction, &snapshot)?;
-    reindex_progress::step(progress, Phase::Saving)?;
-    profile::measure(Stage::SyncCommit, || transaction.commit())?;
-    Ok(report)
+    store_search_metadata(transaction, snapshot)
 }
 
 fn store_entry_metadata(tx: &Transaction<'_>, parent: &str, values: &UserMetadata) -> Result<()> {
@@ -915,18 +956,25 @@ fn store_batch(
         return Ok(0);
     }
     let passages: Vec<_> = chunks.iter().map(|chunk| chunk.text).collect();
-    let embeddings = profile::measure(Stage::SyncEmbedding, || embedder.passages(&passages))
-        .context("embed changed chunks")?;
-    ensure!(
-        embeddings.len() == chunks.len(),
-        "model returned the wrong number of embeddings"
-    );
-    for (chunk, vector) in chunks.iter().zip(embeddings) {
-        let blob = vectors::encode(&vector, embedder.model().dimensions)
-            .with_context(|| format!("validate vector at {}", parent.provenance.path))?;
+    let embeddings = embed_chunk_vectors(embedder, &passages)
+        .with_context(|| format!("validate vectors at {}", parent.provenance.path))?;
+    for (chunk, blob) in chunks.iter().zip(embeddings) {
         store(tx, parent, chunk, &blob)?;
     }
     Ok(chunks.len())
+}
+
+fn embed_chunk_vectors(embedder: &mut impl Embedder, passages: &[&str]) -> Result<Vec<Vec<u8>>> {
+    let embeddings = profile::measure(Stage::SyncEmbedding, || embedder.passages(passages))
+        .context("embed changed chunks")?;
+    ensure!(
+        embeddings.len() == passages.len(),
+        "model returned the wrong number of embeddings"
+    );
+    embeddings
+        .iter()
+        .map(|vector| vectors::encode(vector, embedder.model().dimensions))
+        .collect()
 }
 
 impl Reader {
@@ -1302,6 +1350,103 @@ mod tests {
             }
             Ok(passages.iter().map(|_| vec![1.0, -0.5]).collect())
         }
+    }
+
+    struct DuringEmbedding<F> {
+        model: Mock,
+        action: Option<F>,
+    }
+
+    impl<F: FnOnce() -> Result<()>> Embedder for DuringEmbedding<F> {
+        fn model(&self) -> Model {
+            self.model.model()
+        }
+
+        fn token_offsets(&self, text: &str) -> Result<Vec<(usize, usize)>> {
+            self.model.token_offsets(text)
+        }
+
+        fn passages(&mut self, passages: &[&str]) -> Result<Vec<Vec<f32>>> {
+            if let Some(action) = self.action.take() {
+                action()?;
+            }
+            self.model.passages(passages)
+        }
+    }
+
+    #[test]
+    fn scoped_preparation_retries_source_and_index_drift_without_holding_exclusive_locks()
+    -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("repo");
+        fs::create_dir_all(root.join("docs"))?;
+        let repo = Repo::new(&root)?;
+        repo.configure(&["docs".into()], true)?;
+        let scope = SourceScope::Files([PathBuf::from("docs/focus.md")].into());
+        let peer_scope = SourceScope::Files([PathBuf::from("docs/peer.md")].into());
+        let focus = root.join("docs/focus.md");
+        let peer = root.join("docs/peer.md");
+        fs::write(&focus, "initial focus")?;
+        fs::write(&peer, "initial peer")?;
+        let index = Index {
+            repo: &repo,
+            dir: temp.path().join("state"),
+        };
+        index.refresh(&mut Mock::default(), true)?;
+
+        fs::write(&focus, "superseded during inference")?;
+        let mut mutation = DuringEmbedding {
+            model: Mock::default(),
+            action: Some(|| {
+                let ledger = lockfile(&repo.local().join("memory.lock"))?;
+                let index_lock = lockfile(&index.dir.join("index.lock"))?;
+                assert!(
+                    ledger.try_lock().is_ok(),
+                    "ledger lock held during inference"
+                );
+                assert!(
+                    index_lock.try_lock().is_ok(),
+                    "index lock held during inference"
+                );
+                fs::write(&focus, "current after source drift")?;
+                Ok(())
+            }),
+        };
+        assert_eq!(index.refresh_sources(&mut mutation, &scope)?.embedded, 1);
+        assert_eq!(mutation.model.calls, 2);
+
+        fs::write(&focus, "current after concurrent publication")?;
+        fs::write(&peer, "concurrently published peer")?;
+        let mut publication = DuringEmbedding {
+            model: Mock::default(),
+            action: Some(|| {
+                index.refresh_sources(&mut Mock::default(), &peer_scope)?;
+                Ok(())
+            }),
+        };
+        assert_eq!(index.refresh_sources(&mut publication, &scope)?.embedded, 1);
+        assert_eq!(publication.model.calls, 2);
+        let reader = index.read(MODEL)?.context("missing index")?;
+        assert!(
+            reader
+                .input_manifest()?
+                .context("missing manifest")?
+                .same_indexed_content(&Snapshot::read(&repo)?.input_manifest)
+        );
+        let mut stmt = reader
+            .conn
+            .prepare("SELECT text FROM documents ORDER BY path")?;
+        let words = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(
+            words,
+            [
+                "current after concurrent publication",
+                "concurrently published peer"
+            ]
+        );
+        Ok(())
     }
 
     #[test]

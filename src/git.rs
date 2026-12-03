@@ -133,6 +133,35 @@ fn resolve(repo: &Repo, rev: &str) -> Result<String> {
     Ok(sha.to_owned())
 }
 
+pub(crate) fn changed_worktree_paths(repo: &Repo, rev: &str) -> Result<Vec<PathBuf>> {
+    let sha = resolve(repo, rev)?;
+    let mut command = git(repo)?;
+    command
+        .args([
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "--no-relative",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--ignore-submodules=all",
+            "-z",
+        ])
+        .arg(sha)
+        .arg("--");
+    let (paths, clipped) = bounded(command, 16 * 1024 * 1024)?;
+    ensure!(
+        !clipped,
+        "Git changed path list exceeds the sync limit; sync a registered directory"
+    );
+    Ok(paths
+        .split(|byte| *byte == 0)
+        .filter_map(|path| std::str::from_utf8(path).ok())
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .collect())
+}
+
 pub(crate) fn ingest(repo: &Repo, rev: &str) -> Result<Counts> {
     let sha = resolve(repo, rev)?;
     let settings = repo.config()?.git;

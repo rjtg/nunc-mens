@@ -1,4 +1,4 @@
-use crate::documents::{Kind, Snapshot};
+use crate::documents::{Kind, Snapshot, SourceScope};
 use crate::duplicates::{self, DEFAULT_THRESHOLD};
 use crate::entries::{self, ContextFields, MAX_BODY};
 use crate::fifo::{self, Delivery};
@@ -7,7 +7,7 @@ use crate::index::{Index, ReadCache};
 use crate::ledger::{self, Guard, Ledger};
 use crate::model::{self, LocalModel, MODEL, SharedModel};
 use crate::profile::{self, Stage};
-use crate::repo::Repo;
+use crate::repo::{Repo, SourceLocation, source_path};
 use crate::search::{self, ContextMode, Sort};
 use crate::search_socket;
 use crate::timeline::{self, Anchor, DatedEvent, Event, EventKind, NeighborReport, TimeFilter};
@@ -27,6 +27,56 @@ use uuid::Uuid;
 struct Cli {
     #[command(subcommand)]
     command: Action,
+}
+
+#[derive(Args)]
+#[group(required = true, multiple = false)]
+struct SyncSelection {
+    /// Publish exactly this registered source file. Repeat for more files.
+    #[arg(long)]
+    source_file: Vec<PathBuf>,
+    /// Publish a registered directory and reconcile removals beneath it.
+    #[arg(long)]
+    source_dir: Option<PathBuf>,
+    /// Publish registered files changed in the worktree relative to this Git commit.
+    #[arg(long)]
+    from_git_commit: Option<String>,
+}
+
+impl SyncSelection {
+    fn resolve(self, repo: &Repo) -> Result<SourceScope> {
+        let scope = if let Some(directory) = self.source_dir {
+            let directory = source_path(&directory)?;
+            ensure!(
+                repo.source_location(&directory)? != SourceLocation::File,
+                "--source-dir requires a directory: {}",
+                directory.display()
+            );
+            SourceScope::Tree(directory)
+        } else if let Some(revision) = self.from_git_commit {
+            let config = repo.config()?;
+            let paths = git::changed_worktree_paths(repo, &revision)?
+                .into_iter()
+                .filter_map(|path| source_path(&path).ok())
+                .filter(|path| config.sources.iter().any(|root| path.starts_with(root)))
+                .collect();
+            SourceScope::Files(paths)
+        } else {
+            let mut paths = std::collections::BTreeSet::new();
+            for path in self.source_file {
+                let path = source_path(&path)?;
+                ensure!(
+                    repo.source_location(&path)? != SourceLocation::Directory,
+                    "--source-file requires a file: {}",
+                    path.display()
+                );
+                paths.insert(path);
+            }
+            SourceScope::Files(paths)
+        };
+        scope.config(repo)?;
+        Ok(scope)
+    }
 }
 
 #[derive(Subcommand)]
@@ -119,6 +169,13 @@ enum Action {
         /// Suppress the interactive stderr progress display.
         #[arg(long)]
         no_progress: bool,
+    },
+    /// Publish current versions of selected registered sources.
+    Sync {
+        #[command(flatten)]
+        selection: SyncSelection,
+        #[arg(long)]
+        json: bool,
     },
     /// Search by semantic similarity or list recorded activities by date.
     Search(SearchArgs),
@@ -594,6 +651,25 @@ fn execute(action: Action, argv: &[OsString]) -> Result<ExitCode> {
                 "Indexed {} chunks ({} embedded, {} deleted)",
                 report.documents, report.embedded, report.deleted
             );
+        }
+        Action::Sync { selection, json } => {
+            let scope = selection.resolve(&repo)?;
+            let _session = profile::begin_sync(profile::SyncKind::Source);
+            let report = match &scope {
+                SourceScope::Files(paths) if paths.is_empty() => Default::default(),
+                _ => Index::for_repo(&repo)?
+                    .refresh_sources(&mut LocalModel::load(&repo)?, &scope)?,
+            };
+            if json {
+                let mut out = io::stdout().lock();
+                serde_json::to_writer(&mut out, &report)?;
+                writeln!(out)?;
+            } else {
+                println!(
+                    "Synced {} source chunks ({} embedded, {} deleted)",
+                    report.documents, report.embedded, report.deleted
+                );
+            }
         }
         Action::Diff { old, new } => {
             let different = crate::diff::compare(&repo, old, new, &mut io::stdout().lock())?;

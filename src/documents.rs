@@ -3,7 +3,7 @@ use crate::entries::{self, Commit, EntryKind};
 use crate::fs::{bounded_read, private_dir};
 use crate::ledger::{Ledger, Visibility};
 use crate::reindex_progress::{self, Phase, Progress};
-use crate::repo::{Config, Repo, excluded, hash};
+use crate::repo::{Config, Repo, SourceLocation, excluded, hash};
 use anyhow::{Context, Result, bail, ensure};
 use clap::ValueEnum;
 use rustix::fs::{Mode, OFlags, openat};
@@ -134,6 +134,90 @@ pub(crate) struct Snapshot {
     pub affected_parents: Option<BTreeSet<String>>,
 }
 
+pub(crate) enum SourceScope {
+    Tree(PathBuf),
+    Files(BTreeSet<PathBuf>),
+}
+
+pub(crate) struct ScopedSnapshot {
+    pub snapshot: Snapshot,
+    paths: BTreeSet<PathBuf>,
+    observed: BTreeMap<PathBuf, Option<SourceStamp>>,
+}
+
+impl ScopedSnapshot {
+    pub(crate) fn has_changes(&self) -> bool {
+        !self.observed.is_empty()
+    }
+
+    pub(crate) fn same_paths(&self, repo: &Repo, scope: &SourceScope) -> Result<bool> {
+        Ok(scope.discover(repo)? == self.paths)
+    }
+
+    pub(crate) fn sources_unchanged(&self, repo: &Repo, scope: &SourceScope) -> Result<bool> {
+        let config = scope.config(repo)?;
+        if self.snapshot.input_manifest.basis
+            != format!("{:x}", configuration_digest(&config)?.finalize())
+        {
+            return Ok(false);
+        }
+        let mut sources = Sources::open(repo)?;
+        for (path, expected) in &self.observed {
+            if source_stamp(sources.file(path)?.as_ref())? != *expected {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl SourceScope {
+    pub(crate) fn config(&self, repo: &Repo) -> Result<Config> {
+        let config = repo.config()?;
+        let require_registered = |path: &Path| {
+            ensure!(
+                config.sources.iter().any(|root| path.starts_with(root)),
+                "source is outside the registered sources: {}",
+                path.display()
+            );
+            Ok(())
+        };
+        match self {
+            Self::Tree(root) => require_registered(root)?,
+            Self::Files(paths) => {
+                for path in paths {
+                    require_registered(path)?;
+                }
+            }
+        }
+        Ok(config)
+    }
+
+    fn includes(&self, path: &Path) -> bool {
+        match self {
+            Self::Tree(root) => path.starts_with(root),
+            Self::Files(paths) => paths.contains(path),
+        }
+    }
+
+    fn discover(&self, repo: &Repo) -> Result<BTreeSet<PathBuf>> {
+        match self {
+            Self::Tree(root) => source_files(repo, std::slice::from_ref(root)),
+            Self::Files(paths) => {
+                let mut present = Vec::new();
+                for path in paths {
+                    if repo.source_location(path)? == SourceLocation::File {
+                        present.push(path.clone());
+                    }
+                }
+                let mut discovered = source_files(repo, &present)?;
+                discovered.retain(|path| paths.contains(path));
+                Ok(discovered)
+            }
+        }
+    }
+}
+
 impl Snapshot {
     pub(crate) fn read(repo: &Repo) -> Result<Self> {
         Self::read_with_progress(repo, None)
@@ -192,10 +276,10 @@ impl Snapshot {
 
     pub(crate) fn read_scoped(
         repo: &Repo,
-        scope: &Path,
+        scope: &SourceScope,
         previous: Option<InputManifest>,
-    ) -> Result<Self> {
-        let config = scoped_config(repo, scope)?;
+    ) -> Result<ScopedSnapshot> {
+        let config = scope.config(repo)?;
         let basis = format!("{:x}", configuration_digest(&config)?.finalize());
         let mut manifest = previous.unwrap_or_else(|| InputManifest {
             basis: basis.clone(),
@@ -206,58 +290,56 @@ impl Snapshot {
             manifest.basis == basis,
             "index configuration changed; run nunc reindex"
         );
-        let paths = source_files(repo, &[scope.to_path_buf()])?;
+        let paths = scope.discover(repo)?;
         let mut affected = BTreeSet::new();
         let mut documents = Vec::new();
+        let mut observed = BTreeMap::new();
+        let mut sources = Sources::open(repo)?;
         for path in manifest
             .files
             .keys()
-            .filter(|p| p.starts_with(scope) && !paths.contains(*p))
+            .filter(|p| scope.includes(p) && !paths.contains(*p))
         {
             affected.insert(source_id(path)?);
+            observed.insert(path.clone(), source_stamp(sources.file(path)?.as_ref())?);
         }
         manifest
             .files
-            .retain(|path, _| !path.starts_with(scope) || paths.contains(path));
-        let mut sources = Sources::open(repo)?;
-        for path in paths {
-            let file = sources.file(&path)?;
-            let observed = file
-                .as_ref()
-                .map(|file| file.metadata().map(|meta| stamp(&meta)))
-                .transpose()?;
-            let previous = manifest.files.get(&path);
-            if same_source_stamp(previous, &observed) {
+            .retain(|path, _| !scope.includes(path) || paths.contains(path));
+        for path in &paths {
+            let file = sources.file(path)?;
+            let current = source_stamp(file.as_ref())?;
+            let previous = manifest.files.get(path);
+            if same_source_stamp(previous, &current) {
                 continue;
             }
-            let (state, document) = read_source(&path, file)?;
+            let (state, document) = read_source(path, file)?;
             if state.revision.as_ref() != previous.and_then(|state| state.revision.as_ref()) {
-                affected.insert(source_id(&path)?);
+                affected.insert(source_id(path)?);
                 documents.extend(document);
             }
-            manifest.files.insert(path, state);
+            observed.insert(path.clone(), state.stamp.clone());
+            manifest.files.insert(path.clone(), state);
         }
         // A scoped refresh does not observe the entire repository. Its manifest
         // preserves previous revisions for out-of-scope paths.
-        Ok(Self {
-            documents,
-            digest: manifest.projection_digest()?,
-            chunking: config.chunking,
-            freshness: None,
-            input_manifest: manifest,
-            affected_parents: Some(affected),
+        Ok(ScopedSnapshot {
+            snapshot: Self {
+                documents,
+                digest: manifest.projection_digest()?,
+                chunking: config.chunking,
+                freshness: None,
+                input_manifest: manifest,
+                affected_parents: Some(affected),
+            },
+            paths,
+            observed,
         })
     }
 }
 
 pub(crate) fn scoped_config(repo: &Repo, scope: &Path) -> Result<Config> {
-    let config = repo.config()?;
-    ensure!(
-        config.sources.iter().any(|root| scope.starts_with(root)),
-        "watch source is outside the registered sources: {}",
-        scope.display()
-    );
-    Ok(config)
+    SourceScope::Tree(scope.to_path_buf()).config(repo)
 }
 
 fn same_source_stamp(previous: Option<&SourceState>, observed: &Option<SourceStamp>) -> bool {
@@ -823,11 +905,17 @@ impl Sources {
     }
 }
 
-#[derive(PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
 struct SourceStamp {
     fields: [u64; 6],
     changed: (i64, i64),
     modified: (i64, i64),
+}
+
+fn source_stamp(file: Option<&File>) -> Result<Option<SourceStamp>> {
+    Ok(file
+        .map(|file| file.metadata().map(|meta| stamp(&meta)))
+        .transpose()?)
 }
 
 fn stamp(meta: &fs::Metadata) -> SourceStamp {

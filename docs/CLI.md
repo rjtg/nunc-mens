@@ -18,6 +18,7 @@
 | `nunc unarchive ID... [--dry-run] [--json]` | Restores manually archived memories. |
 | `nunc forget ID... [--dry-run\|--yes] [--json]` | Deletes only the specified entries after warning about dependencies. |
 | `nunc reindex [--full] [--keyword-only] [--no-progress] [--source PATH]...` | Reconciles changes or publishes a separately staged full rebuild. |
+| `nunc sync --source-file FILE\|--source-dir DIR\|--from-git-commit REV [--json]` | Publishes selected registered sources and reconciles their deletions. |
 | `nunc search [QUERY...\|--similar-to ID_OR_FILE] [--filter KEY=VALUE]... [--server] [--mode semantic\|keyword\|hybrid] [--yesterday\|--date DATE\|--since DURATION\|--from START --to END] [--limit N] [--max-tokens N] [--json\|--ids\|--format markdown] [--type memory\|source] [--source PATH]... [--source-file FILE]...` | Searches by text or example, or lists original events for a time filter. |
 | `nunc timeline [--yesterday\|--date DATE\|--since DURATION\|--from START --to END] [--group-by day\|topic] [--entry-kind KIND] [--around ID --window DURATION] [--json\|--ids] [--raw]` | Lists recorded activity or finds neighboring records around a known ID. |
 | `nunc topics [--yesterday\|--since DURATION\|--around ID --window DURATION] [--threshold N] [--json\|--ids] [--raw]` | Groups recorded activity using existing indexed embeddings. |
@@ -58,6 +59,20 @@ The foreground process performs an initial reconciliation and then checks local 
 The default watcher reconciles registered sources and the local journal. `--source` scopes changes and deletions to the selected repository-relative file or directory and leaves other rows as they were. It accepts a registered path that is temporarily absent, such as a directory removed by a branch switch. A scoped watcher can initialize a partial index. Search may report stale inputs elsewhere until a full-scope reindex or watcher catches up. `watch` retains the source registration.
 
 Edits between checks are coalesced and changes become visible after a successful pass. Atomic editor saves, renames, and branch switches are discovered from the current filesystem and Git state. A file modified during a read is retried on a later pass. A move out of a watched tree removes the old result from that scope. Use a successful manual `nunc reindex` to guarantee reconciliation before a subsequent search.
+
+## Publish registered sources
+
+```sh
+nunc sync --source-file docs/decisions/storage.md
+nunc sync --source-dir docs/decisions --json
+nunc sync --from-git-commit HEAD~1
+```
+
+Choose one selection mode. Repeat `--source-file` for several exact paths. File and directory selections are repository-relative and must lie within a registered source. Missing paths are accepted so a sync can reconcile indexed deletions. A directory selection includes its descendants. Indexed revisions outside the selection are preserved, including journal entries and unrelated pending source edits.
+
+The Git form compares the named commit to the current working tree, including staged and unstaged tracked changes, and publishes the current files. Renames contribute both the old and new paths. Untracked files are eligible through the explicit file or directory selections. The Git form skips paths outside registered sources and returns an empty report when none qualify. [Git diff reference](https://git-scm.com/docs/git-diff)
+
+The command returns after the selected revision has been published, or reports an error if repeated concurrent changes prevent publication. Use `--json` for a report with `documents` (affected chunks), `embedded`, `reused`, and `deleted` counts. A no-change selection reports zero affected chunks. The command keeps registered source configuration intact. Use `nunc reindex` first if an older index lacks an input manifest or has pending semantic embeddings. Scoped publication can also initialize a partial index from a fresh repository.
 
 ## Reindex progress
 

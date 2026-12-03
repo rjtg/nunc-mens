@@ -30,6 +30,7 @@ pub(crate) enum Stage {
 pub(crate) enum SyncKind {
     Watch,
     Reindex,
+    Source,
 }
 
 pub(crate) fn ablation(variable: &str) -> bool {
@@ -237,6 +238,7 @@ mod enabled {
             let kind = match self.kind {
                 SyncKind::Watch => "watch",
                 SyncKind::Reindex => "reindex",
+                SyncKind::Source => "source",
             };
             let report = serde_json::json!({
                 "kind": kind,

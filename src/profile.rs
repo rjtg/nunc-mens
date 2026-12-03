@@ -31,6 +31,7 @@ pub(crate) enum SyncKind {
     Watch,
     Reindex,
     Source,
+    Journal,
 }
 
 pub(crate) fn ablation(variable: &str) -> bool {
@@ -239,6 +240,7 @@ mod enabled {
                 SyncKind::Watch => "watch",
                 SyncKind::Reindex => "reindex",
                 SyncKind::Source => "source",
+                SyncKind::Journal => "journal",
             };
             let report = serde_json::json!({
                 "kind": kind,

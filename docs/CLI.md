@@ -8,7 +8,7 @@
 | `nunc TEXT...` | Shorthand for `log` when the first argument is ordinary text and does not name a command. |
 | `nunc write [--meta KEY=VALUE]... TEXT...` or `nunc write [--meta KEY=VALUE]... --stdin` | Queues ordinary capture via a live FIFO or saves directly. Metadata-bearing writes always save directly. |
 | `nunc serve [--boundary TOKEN] [--search-socket] [--source PATH]...` | Runs the foreground FIFO and refreshes the index from local files. |
-| `nunc watch [--source PATH]` | Reconciles local sources in the foreground with status on stderr. |
+| `nunc watch [--source PATH\|--journal]` | Reconciles local inputs in the foreground with status on stderr. |
 | `nunc duplicates [ID] [--threshold N] [--limit N] [--exact] [--raw] [--json\|--forget-ids\|--interactive]` | Reviews duplicate groups or emits verified cleanup candidates. |
 | `nunc short [--max-tokens N] [--json\|--ids]` | Lists short active memories for manual review. |
 | `nunc diff OLD NEW` | Compares the original Markdown bodies of two selected memories. |
@@ -18,7 +18,7 @@
 | `nunc unarchive ID... [--dry-run] [--json]` | Restores manually archived memories. |
 | `nunc forget ID... [--dry-run\|--yes] [--json]` | Deletes only the specified entries after warning about dependencies. |
 | `nunc reindex [--full] [--keyword-only] [--no-progress] [--source PATH]...` | Reconciles changes or publishes a separately staged full rebuild. |
-| `nunc sync --source-file FILE\|--source-dir DIR\|--from-git-commit REV [--json]` | Publishes selected registered sources and reconciles their deletions. |
+| `nunc sync --source-file FILE\|--source-dir DIR\|--from-git-commit REV\|--journal [--json]` | Reconciles selected sources or the journal. |
 | `nunc search [QUERY...\|--similar-to ID_OR_FILE] [--filter KEY=VALUE]... [--server] [--mode semantic\|keyword\|hybrid] [--yesterday\|--date DATE\|--since DURATION\|--from START --to END] [--limit N] [--max-tokens N] [--json\|--ids\|--format markdown] [--type memory\|source] [--source PATH]... [--source-file FILE]...` | Searches by text or example, or lists original events for a time filter. |
 | `nunc timeline [--yesterday\|--date DATE\|--since DURATION\|--from START --to END] [--group-by day\|topic] [--entry-kind KIND] [--around ID --window DURATION] [--json\|--ids] [--raw]` | Lists recorded activity or finds neighboring records around a known ID. |
 | `nunc topics [--yesterday\|--since DURATION\|--around ID --window DURATION] [--threshold N] [--json\|--ids] [--raw]` | Groups recorded activity using existing indexed embeddings. |
@@ -77,6 +77,15 @@ Choose one selection mode. Repeat `--source-file` for several exact paths. File 
 The Git form compares the named commit to the current working tree, including staged and unstaged tracked changes, and publishes the current files. Renames contribute both the old and new paths. Untracked files are eligible through the explicit file or directory selections. The Git form skips paths outside registered sources and returns an empty report when none qualify. [Git diff reference](https://git-scm.com/docs/git-diff)
 
 The command returns after the selected revision has been published, or reports an error if repeated concurrent changes prevent publication. Use `--json` for a report with `documents` (affected chunks), `embedded`, `reused`, and `deleted` counts. A no-change selection reports zero affected chunks. The command keeps registered source configuration intact. Use `nunc reindex` first if an older index lacks an input manifest or has pending semantic embeddings. Scoped publication can also initialize a partial index from a fresh repository.
+
+## Recover journal changes
+
+```sh
+nunc sync --journal --json
+nunc watch --journal
+```
+
+`sync --journal` reconciles pending journal entries, edits, and removed files once. `watch --journal` runs the same reconciliation in the foreground and retries failures. Both use the last published revisions of registered sources. Searches can still report those sources as stale. Journal recovery retains the existing projection mode. Without an existing index, it initializes a journal-only projection and uses keyword mode when the model is unavailable. An existing semantic projection needs the model to embed changed notes. Use full-scope reindex to repair an incompatible manifest or to switch a keyword projection to semantic.
 
 ## Reindex progress
 

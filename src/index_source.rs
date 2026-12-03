@@ -43,42 +43,104 @@ impl Index<'_> {
         id: uuid::Uuid,
         shared: Option<&SharedModel>,
     ) -> Result<()> {
+        self.synchronize_journal(Some(id), shared).map(drop)
+    }
+
+    pub(crate) fn recover_journal(&self, shared: Option<&SharedModel>) -> Result<Refresh> {
+        self.synchronize_journal(None, shared)
+    }
+
+    fn synchronize_journal(
+        &self,
+        id: Option<uuid::Uuid>,
+        shared: Option<&SharedModel>,
+    ) -> Result<Refresh> {
         let path = self.path();
         for _ in 0..2 {
             let (baseline, manifest) = self.source_baseline(&path, MODEL, false)?;
-            let Some((baseline, manifest)) = baseline.zip(manifest) else {
+            if id.is_some() && baseline.is_none() {
                 // Capture also works before the first explicit reindex.
-                return Ok(());
+                return Ok(Refresh::default());
+            }
+            let Some(journal) = profile::measure(Stage::SyncPrepare, || {
+                Snapshot::read_journal_scope(self.repo, id, manifest)
+            })?
+            else {
+                return Ok(Refresh::default());
             };
-            let Some(memory) = Snapshot::read_memory(self.repo, id, manifest)? else {
-                return Ok(());
-            };
-            let mut prepared = if !baseline.semantic {
-                Prepared::new(&memory.snapshot, Some(&baseline), &mut KeywordLayout, true)?
+            let semantic = baseline.as_ref().map_or_else(
+                || crate::model::check_cache(self.repo).is_ok(),
+                |baseline| baseline.semantic,
+            );
+            let snapshot = &journal.snapshot;
+            let mut prepared = if !semantic || snapshot.documents.is_empty() {
+                Prepared::new(snapshot, baseline.as_ref(), &mut KeywordLayout, !semantic)?
             } else if let Some(model) = shared {
                 model.with(self.repo, |model| {
-                    Prepared::new(&memory.snapshot, Some(&baseline), model, false)
+                    Prepared::new(snapshot, baseline.as_ref(), model, false)
                 })?
             } else {
                 Prepared::new(
-                    &memory.snapshot,
-                    Some(&baseline),
+                    snapshot,
+                    baseline.as_ref(),
                     &mut LocalModel::load(self.repo)?,
                     false,
                 )?
             };
+            let initial = self.stage_initial(baseline.as_ref(), &mut prepared, snapshot, MODEL)?;
             let guard = Guard::acquire(self.repo, true)?;
-            if guard.ledger.forgotten(id) {
-                return Ok(());
-            }
             let _lock = self.lock_publication()?;
-            if !baseline.check(&path)? || !memory.unchanged(self.repo)? {
+            if !self.baseline_unchanged(baseline.as_ref(), &path)?
+                || !journal.unchanged(self.repo, &guard.ledger)?
+            {
                 continue;
             }
-            prepared.apply(&mut open(&path, false)?, self.repo, &memory.snapshot, MODEL)?;
-            return Ok(());
+            if journal.cleanup_pending {
+                guard.cleanup_files()?;
+            }
+            self.apply_publication(initial, &path, &mut prepared, snapshot, MODEL)?;
+            return Ok(prepared.report);
         }
-        bail!("memory or index changed during preparation; run nunc reindex")
+        bail!("journal or index changed during preparation; retry journal synchronization")
+    }
+
+    fn stage_initial(
+        &self,
+        baseline: Option<&Baseline>,
+        prepared: &mut Prepared,
+        snapshot: &Snapshot,
+        model: Model,
+    ) -> Result<Option<tempfile::NamedTempFile>> {
+        if baseline.is_some() {
+            return Ok(None);
+        }
+        self.prepare()?;
+        let temporary = tempfile::NamedTempFile::new_in(&self.dir)?;
+        let mut connection = new_index(temporary.path())?;
+        prepared.apply(&mut connection, self.repo, snapshot, model)?;
+        Ok(Some(temporary))
+    }
+
+    fn baseline_unchanged(&self, baseline: Option<&Baseline>, path: &Path) -> Result<bool> {
+        match baseline {
+            Some(baseline) => baseline.check(path),
+            None => Ok(private_file_metadata(path)?.is_none()),
+        }
+    }
+
+    fn apply_publication(
+        &self,
+        initial: Option<tempfile::NamedTempFile>,
+        path: &Path,
+        prepared: &mut Prepared,
+        snapshot: &Snapshot,
+        model: Model,
+    ) -> Result<()> {
+        if let Some(temporary) = initial {
+            self.publish_replacement(temporary, path, false)
+        } else {
+            prepared.apply(&mut open(path, false)?, self.repo, snapshot, model)
+        }
     }
 
     fn lock_publication(&self) -> Result<Lock> {
@@ -108,44 +170,29 @@ impl Index<'_> {
             }
             let mut prepared = Prepared::new(&scoped.snapshot, baseline.as_ref(), embedder, false)?;
 
-            // Initial publication builds a private SQLite file. Existing indexes
-            // receive only the scoped changes in a transaction.
-            let initial = if baseline.is_none() {
-                let temporary = tempfile::NamedTempFile::new_in(&self.dir)?;
-                let mut connection = new_index(temporary.path())?;
-                prepared.apply(
-                    &mut connection,
-                    self.repo,
-                    &scoped.snapshot,
-                    embedder.model(),
-                )?;
-                Some(temporary)
-            } else {
-                None
-            };
-
+            let initial = self.stage_initial(
+                baseline.as_ref(),
+                &mut prepared,
+                &scoped.snapshot,
+                embedder.model(),
+            )?;
             if !scoped.same_paths(self.repo, scope)? {
                 continue;
             }
             let _guard = Guard::acquire(self.repo, true)?;
             let _lock = self.lock_publication()?;
-            let index_unchanged = match &baseline {
-                Some(baseline) => baseline.check(&path)?,
-                None => private_file_metadata(&path)?.is_none(),
-            };
-            if !index_unchanged || !scoped.sources_unchanged(self.repo, scope)? {
+            if !self.baseline_unchanged(baseline.as_ref(), &path)?
+                || !scoped.sources_unchanged(self.repo, scope)?
+            {
                 continue;
             }
-            if let Some(temporary) = initial {
-                self.publish_replacement(temporary, &path, false)?;
-            } else {
-                prepared.apply(
-                    &mut open(&path, false)?,
-                    self.repo,
-                    &scoped.snapshot,
-                    embedder.model(),
-                )?;
-            }
+            self.apply_publication(
+                initial,
+                &path,
+                &mut prepared,
+                &scoped.snapshot,
+                embedder.model(),
+            )?;
             return Ok(prepared.report);
         }
         bail!("sources or index changed during preparation; retry nunc sync")

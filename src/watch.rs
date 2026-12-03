@@ -18,6 +18,13 @@ use std::time::Duration;
 
 const INTERVAL: Duration = Duration::from_secs(2);
 
+#[derive(Clone, Copy)]
+enum Scope<'a> {
+    All,
+    Journal,
+    Source(&'a Path),
+}
+
 pub(crate) struct Signals(Vec<signal_hook::SigId>);
 
 impl Signals {
@@ -40,20 +47,23 @@ impl Drop for Signals {
     }
 }
 
-pub(crate) fn foreground(repo: &Repo, source: Option<&Path>) -> Result<()> {
-    let scope = source.map(source_path).transpose()?;
-    if let Some(path) = &scope {
+pub(crate) fn foreground(repo: &Repo, source: Option<&Path>, journal: bool) -> Result<()> {
+    let path = source.map(source_path).transpose()?;
+    let scope = if let Some(path) = &path {
         crate::documents::scoped_config(repo, path)?;
+        Scope::Source(path)
     } else {
         repo.config()?;
-    }
+        if journal { Scope::Journal } else { Scope::All }
+    };
     let stop = Arc::new(AtomicBool::new(false));
     let _signals = Signals::new(&stop)?;
-    match &scope {
-        Some(path) => eprintln!("Watching registered source {}", path.display()),
-        None => eprintln!("Watching registered sources and memories"),
+    match scope {
+        Scope::Source(path) => eprintln!("Watching registered source {}", path.display()),
+        Scope::Journal => eprintln!("Watching journal"),
+        Scope::All => eprintln!("Watching registered sources and memories"),
     }
-    watch(repo, &SharedModel::default(), scope.as_deref(), || {
+    watch(repo, &SharedModel::default(), scope, || {
         if !stop.load(Ordering::Relaxed) {
             thread::sleep(INTERVAL);
         }
@@ -75,7 +85,7 @@ pub(crate) fn during_capture(
         let worker = thread::Builder::new()
             .name("nunc-index".into())
             .spawn_scoped(scope, move || {
-                watch(repo, model, None, || {
+                watch(repo, model, Scope::All, || {
                     receiver.recv_timeout(INTERVAL) == Err(RecvTimeoutError::Timeout)
                 })
             })
@@ -90,7 +100,7 @@ pub(crate) fn during_capture(
     })
 }
 
-fn watch(repo: &Repo, model: &SharedModel, scope: Option<&Path>, mut wait: impl FnMut() -> bool) {
+fn watch(repo: &Repo, model: &SharedModel, scope: Scope<'_>, mut wait: impl FnMut() -> bool) {
     let mut last_error = None;
     let mut cache = ReadCache::default();
     loop {
@@ -133,12 +143,20 @@ fn refresh_if_needed(
     repo: &Repo,
     model: &SharedModel,
     cache: &mut ReadCache,
-    scope: Option<&Path>,
+    scope: Scope<'_>,
 ) -> Result<Option<Refresh>> {
     let index = Index::for_repo(repo)?;
+    let source = match scope {
+        Scope::All => None,
+        Scope::Source(path) => Some(path),
+        Scope::Journal => {
+            let report = index.recover_journal(Some(model))?;
+            return Ok((report.documents + report.deleted > 0).then_some(report));
+        }
+    };
     // Missing and legacy indexes use the usual reconciliation path, as do probe
     // errors. Refresh retains responsibility for migrations and diagnostics.
-    let current = profile::measure(Stage::WatchProbe, || match scope {
+    let current = profile::measure(Stage::WatchProbe, || match source {
         Some(scope) => index.scoped_watch_is_current(MODEL, scope, cache),
         None => index.watch_is_current(MODEL, cache),
     });
@@ -146,7 +164,7 @@ fn refresh_if_needed(
         return Ok(None);
     }
     model
-        .with(repo, |model| match scope {
+        .with(repo, |model| match source {
             Some(scope) => index.refresh_scoped(model, scope),
             None => index.refresh(model, false),
         })

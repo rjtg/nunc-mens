@@ -576,7 +576,7 @@ impl<'a> Guard<'a> {
     }
 
     pub fn forgotten_ids(&self) -> impl Iterator<Item = Uuid> + '_ {
-        self.ledger.forgotten.keys().copied()
+        self.ledger.tombstones()
     }
 }
 

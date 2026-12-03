@@ -1045,6 +1045,104 @@ fn keyword_capture_publishes_notes_without_refreshing_external_sources() -> Resu
 }
 
 #[test]
+fn journal_sync_and_watch_preserve_pending_sources_without_a_model() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let docs = fixture.repo.join("docs");
+    fs::create_dir(&docs)?;
+    let source = docs.join("ref.md");
+    fs::write(&source, "RegisteredOld")?;
+    fixture.run(&["init", "--source", "docs"])?;
+    let id = fixture.log_id("OriginalMemory")?;
+    let query = |text| fixture.json(&["search", "--mode", "keyword", "--json", text]);
+    let result = fixture.json(&["sync", "--journal", "--json"])?;
+    assert_eq!(result["documents"], 1);
+    assert_eq!(result["embedded"], 0);
+    assert_eq!(query("OriginalMemory")?["results"][0]["id"], id);
+    assert_eq!(query("RegisteredOld")?["results"], serde_json::json!([]));
+
+    fixture.run(&["reindex", "--keyword-only"])?;
+    fs::write(&source, "RegisteredPending")?;
+    let path = fixture.local().join("entries").join(format!("{id}.md"));
+    let original = fs::read_to_string(&path)?;
+    fs::write(&path, original.replace("OriginalMemory", "RestoredMemory"))?;
+    assert_eq!(
+        fixture.json(&["sync", "--journal", "--json"])?["documents"],
+        1
+    );
+    assert_eq!(query("RestoredMemory")?["results"][0]["id"], id);
+    assert_eq!(query("OriginalMemory")?["results"], serde_json::json!([]));
+    assert_eq!(
+        fixture.json(&["sync", "--journal", "--json"])?["documents"],
+        0
+    );
+
+    let mut watch = Server(
+        fixture
+            .nunc(&["watch", "--journal"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?,
+    );
+    fs::remove_file(&path)?;
+    eventually(|| Ok(query("RestoredMemory")?["results"] == serde_json::json!([])))?;
+    watch.stop()?;
+    assert_eq!(query("RegisteredOld")?["results"][0]["path"], "docs/ref.md");
+    assert_eq!(
+        query("RegisteredPending")?["results"],
+        serde_json::json!([])
+    );
+
+    fs::write(&path, &original)?;
+    fixture.run(&["sync", "--journal"])?;
+    fixture.run(&["forget", &id, "--yes"])?;
+    fs::write(&path, original)?;
+    fixture.run(&["sync", "--journal"])?;
+    assert!(!path.exists());
+    assert_eq!(query("OriginalMemory")?["results"], serde_json::json!([]));
+    assert!(!fixture.cache.exists());
+    Ok(())
+}
+
+#[test]
+fn git_capture_and_consolidation_publish_journal_changes_only() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let source = fixture.repo.join("reference.md");
+    fs::write(&source, "PublishedReference")?;
+    fixture.git(&["add", "reference.md"])?;
+    fixture.git(&["commit", "-m", "HistoricJournalMarker"])?;
+    fixture.run(&["reindex", "--source", "reference.md", "--keyword-only"])?;
+    fs::write(&source, "PendingReference")?;
+    fixture.run(&["git", "ingest", "HEAD"])?;
+    let query = |text| fixture.json(&["search", "--mode", "keyword", "--json", text]);
+    assert_eq!(
+        query("HistoricJournalMarker")?["results"][0]["entry_kind"],
+        "git-commit"
+    );
+    let first = fixture.log_id("First consolidatable memory")?;
+    let second = fixture.log_id("Second consolidatable memory")?;
+    let summary = fixture.json(&[
+        "consolidate",
+        "apply",
+        "--entries",
+        &format!("{first},{second}"),
+        "--summary",
+        "SummaryJournalMarker",
+        "--json",
+    ])?;
+    assert_eq!(
+        query("SummaryJournalMarker")?["results"][0]["id"],
+        summary["summary_id"]
+    );
+    assert_eq!(query("consolidatable")?["results"], serde_json::json!([]));
+    assert_eq!(
+        query("PublishedReference")?["results"][0]["path"],
+        "reference.md"
+    );
+    assert_eq!(query("PendingReference")?["results"], serde_json::json!([]));
+    Ok(())
+}
+
+#[test]
 fn sync_validates_selection_before_loading_the_model() -> Result<()> {
     let fixture = Fixture::new()?;
     fs::create_dir(fixture.repo.join("docs"))?;

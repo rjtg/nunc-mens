@@ -32,6 +32,9 @@ struct Cli {
 #[derive(Args)]
 #[group(required = true, multiple = false)]
 struct SyncSelection {
+    /// Recover journal changes while preserving indexed sources.
+    #[arg(long)]
+    journal: bool,
     /// Publish exactly this registered source file. Repeat for more files.
     #[arg(long)]
     source_file: Vec<PathBuf>,
@@ -100,6 +103,9 @@ enum Action {
         /// Watch only this registered source or a path beneath it.
         #[arg(long)]
         source: Option<PathBuf>,
+        /// Reconcile only the local journal.
+        #[arg(long, conflicts_with = "source")]
+        journal: bool,
     },
     /// Serve the repository FIFO in the foreground.
     Serve {
@@ -170,7 +176,7 @@ enum Action {
         #[arg(long)]
         no_progress: bool,
     },
-    /// Publish current versions of selected registered sources.
+    /// Recover journal changes or publish selected registered sources.
     Sync {
         #[command(flatten)]
         selection: SyncSelection,
@@ -561,7 +567,9 @@ fn execute(action: Action, argv: &[OsString]) -> Result<ExitCode> {
                 )?,
             );
         }
-        Action::Watch { source } => crate::watch::foreground(&repo, source.as_deref())?,
+        Action::Watch { source, journal } => {
+            crate::watch::foreground(&repo, source.as_deref(), journal)?
+        }
         Action::Serve {
             boundary,
             source,
@@ -656,12 +664,22 @@ fn execute(action: Action, argv: &[OsString]) -> Result<ExitCode> {
             );
         }
         Action::Sync { selection, json } => {
-            let scope = selection.resolve(&repo)?;
-            let _session = profile::begin_sync(profile::SyncKind::Source);
-            let report = match &scope {
-                SourceScope::Files(paths) if paths.is_empty() => Default::default(),
-                _ => Index::for_repo(&repo)?
-                    .refresh_sources(&mut LocalModel::load(&repo)?, &scope)?,
+            let kind = if selection.journal {
+                "journal"
+            } else {
+                "source"
+            };
+            let index = Index::for_repo(&repo)?;
+            let report = if selection.journal {
+                let _session = profile::begin_sync(profile::SyncKind::Journal);
+                index.recover_journal(None)?
+            } else {
+                let scope = selection.resolve(&repo)?;
+                let _session = profile::begin_sync(profile::SyncKind::Source);
+                match &scope {
+                    SourceScope::Files(paths) if paths.is_empty() => Default::default(),
+                    _ => index.refresh_sources(&mut LocalModel::load(&repo)?, &scope)?,
+                }
             };
             if json {
                 let mut out = io::stdout().lock();
@@ -669,7 +687,7 @@ fn execute(action: Action, argv: &[OsString]) -> Result<ExitCode> {
                 writeln!(out)?;
             } else {
                 println!(
-                    "Synced {} source chunks ({} embedded, {} deleted)",
+                    "Synced {} {kind} chunks ({} embedded, {} deleted)",
                     report.documents, report.embedded, report.deleted
                 );
             }
@@ -1469,9 +1487,7 @@ fn print_apply(receipt: &ledger::Applied, json: bool) -> Result<()> {
 }
 
 fn refresh_pending(repo: &Repo) {
-    if let Err(error) = LocalModel::load(repo)
-        .and_then(|mut model| Index::for_repo(repo)?.refresh(&mut model, false))
-    {
+    if let Err(error) = Index::for_repo(repo).and_then(|index| index.recover_journal(None)) {
         eprintln!("nunc: durable change saved; indexing pending: {error:#}");
     }
 }
@@ -1584,7 +1600,7 @@ fn git_action(repo: &Repo, command: GitAction) -> Result<()> {
             refresh_pending(repo);
         } else {
             eprintln!(
-                "nunc: history saved; run nunc reindex or let nunc serve index the bulk import"
+                "nunc: history saved; run nunc sync --journal or let nunc serve index the bulk import"
             );
         }
     }

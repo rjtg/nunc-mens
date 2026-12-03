@@ -145,25 +145,38 @@ pub(crate) struct ScopedSnapshot {
     observed: BTreeMap<PathBuf, Option<SourceStamp>>,
 }
 
-pub(crate) struct MemorySnapshot {
+pub(crate) struct JournalSnapshot {
     pub snapshot: Snapshot,
-    path: PathBuf,
-    observed: SourceStamp,
+    changed: BTreeMap<PathBuf, uuid::Uuid>,
+    pub cleanup_pending: bool,
 }
 
-impl MemorySnapshot {
-    pub(crate) fn unchanged(&self, repo: &Repo) -> Result<bool> {
-        let config = repo.config()?;
+impl JournalSnapshot {
+    pub(crate) fn unchanged(&self, repo: &Repo, ledger: &Ledger) -> Result<bool> {
         if self.snapshot.input_manifest.basis
-            != format!("{:x}", configuration_digest(&config)?.finalize())
+            != format!("{:x}", configuration_digest(&repo.config()?)?.finalize())
         {
             return Ok(false);
         }
-        match entries::open(&self.path) {
-            Ok(file) => Ok(stamp(&file.metadata()?) == self.observed),
-            Err(error) if crate::fs::missing(&error) => Ok(false),
-            Err(error) => Err(error),
+        for (path, id) in &self.changed {
+            let expected = self.snapshot.input_manifest.journal.get(path);
+            if ledger.forgotten(*id) {
+                if expected.is_some() {
+                    return Ok(false);
+                }
+                continue;
+            }
+            let full_path = repo.root.join(path);
+            match (expected, entries::open(&full_path)) {
+                (Some(state), Ok(file))
+                    if state.indexed == state.included_now(ledger)
+                        && state.file.stamp == Some(stamp(&file.metadata()?)) => {}
+                (None, Err(error)) if crate::fs::missing(&error) => {}
+                (_, Err(error)) if !crate::fs::missing(&error) => return Err(error),
+                _ => return Ok(false),
+            }
         }
+        Ok(true)
     }
 }
 
@@ -241,50 +254,109 @@ impl SourceScope {
 }
 
 impl Snapshot {
-    pub(crate) fn read_memory(
+    pub(crate) fn read_journal_scope(
         repo: &Repo,
-        id: uuid::Uuid,
-        mut manifest: InputManifest,
-    ) -> Result<Option<MemorySnapshot>> {
+        id: Option<uuid::Uuid>,
+        previous: Option<InputManifest>,
+    ) -> Result<Option<JournalSnapshot>> {
         let config = repo.config()?;
+        let basis = format!("{:x}", configuration_digest(&config)?.finalize());
+        let initialized = previous.is_some();
+        let mut manifest = previous.unwrap_or_else(|| InputManifest {
+            basis: basis.clone(),
+            files: BTreeMap::new(),
+            journal: BTreeMap::new(),
+        });
         ensure!(
-            manifest.basis == format!("{:x}", configuration_digest(&config)?.finalize()),
+            manifest.basis == basis,
             "index configuration changed; run nunc reindex"
         );
         let ledger = Ledger::read(repo)?;
-        if ledger.forgotten(id) {
+        let paths = match id {
+            Some(id) if ledger.forgotten(id) => BTreeSet::new(),
+            Some(id) => [entries::path(repo, id)
+                .strip_prefix(&repo.root)?
+                .to_path_buf()]
+            .into(),
+            None => memory_paths(repo, &ledger)?,
+        };
+        let mut documents = Vec::new();
+        let mut changed = BTreeMap::new();
+        let mut affected = BTreeSet::new();
+        if id.is_none() {
+            for path in manifest
+                .journal
+                .keys()
+                .filter(|path| !paths.contains(*path))
+            {
+                let id = journal_id(path)?;
+                changed.insert(path.clone(), id);
+                affected.insert(id.to_string());
+            }
+            manifest.journal.retain(|path, _| paths.contains(path));
+        }
+        for path in paths {
+            let id = journal_id(&path)?;
+            let full_path = repo.root.join(&path);
+            let file = match entries::open(&full_path) {
+                Ok(file) => file,
+                Err(error) if crate::fs::missing(&error) => {
+                    // Re-observe an entry moved or removed during discovery.
+                    if manifest.journal.remove(&path).is_some() {
+                        changed.insert(path, id);
+                        affected.insert(id.to_string());
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let observed = Some(stamp(&file.metadata()?));
+            let previous = manifest.journal.get(&path);
+            if previous.is_some_and(|state| {
+                state.indexed == state.included_now(&ledger)
+                    && same_source_stamp(Some(&state.file), &observed)
+            }) {
+                continue;
+            }
+            let (mut state, document) = read_journal(&full_path, &file, &ledger)?;
+            ensure!(
+                observed == Some(stamp(&file.metadata()?)),
+                "memory changed while reading"
+            );
+            if previous.and_then(|state| state.revision(state.indexed))
+                != state.revision(state.indexed)
+            {
+                affected.insert(id.to_string());
+                documents.extend(document);
+            }
+            state.file.stamp = observed;
+            changed.insert(path.clone(), id);
+            manifest.journal.insert(path, state);
+        }
+        let mut cleanup_pending = false;
+        if id.is_none() {
+            for id in ledger.tombstones() {
+                match entries::path(repo, id).symlink_metadata() {
+                    Ok(_) => {
+                        cleanup_pending = true;
+                        break;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => {
+                        return Err(error).context("inspect forgotten entry pending cleanup");
+                    }
+                }
+            }
+        }
+        if initialized && changed.is_empty() && !cleanup_pending {
             return Ok(None);
         }
-        let path = entries::path(repo, id);
-        let file = match entries::open(&path) {
-            Ok(file) => file,
-            Err(error) if crate::fs::missing(&error) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let observed = stamp(&file.metadata()?);
-        let (mut state, document) = read_journal(&path, &file, &ledger)?;
-        ensure!(
-            observed == stamp(&file.metadata()?),
-            "memory changed while reading"
-        );
-        let Some(document) = document else {
-            return Ok(None);
-        };
-        let relative = path.strip_prefix(&repo.root)?.to_path_buf();
-        if same_source_stamp(
-            manifest.journal.get(&relative).map(|record| &record.file),
-            &Some(observed.clone()),
-        ) {
-            return Ok(None);
-        }
-        state.file.stamp = Some(observed.clone());
-        manifest.journal.insert(relative, state);
-        Ok(Some(MemorySnapshot {
-            path,
-            observed,
+        Ok(Some(JournalSnapshot {
+            changed,
+            cleanup_pending,
             snapshot: Self {
-                affected_parents: Some([document.provenance.id.clone()].into()),
-                documents: vec![document],
+                affected_parents: Some(affected),
+                documents,
                 digest: manifest.projection_digest()?,
                 chunking: config.chunking,
                 freshness: None,
@@ -825,6 +897,13 @@ fn memory_paths(repo: &Repo, ledger: &Ledger) -> Result<BTreeSet<PathBuf>> {
         result.insert(path.strip_prefix(&repo.root)?.to_path_buf());
     }
     Ok(result)
+}
+
+fn journal_id(path: &Path) -> Result<uuid::Uuid> {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .and_then(|stem| uuid::Uuid::parse_str(stem).ok())
+        .with_context(|| format!("invalid memory filename {}", path.display()))
 }
 
 fn memory_document(entry: entries::Entry) -> Document {

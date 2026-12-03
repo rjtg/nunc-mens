@@ -331,3 +331,11 @@ Formatting and both Clippy configurations passed. Default and profiling builds e
 In an isolated Git repository, `nunc reindex` initialized a semantic index. A subsequent `nunc log` saved and published a note. A paraphrased semantic query immediately retrieved the same ID with score 0.8161 and empty warnings. With the cache redirected to an absent path, a second capture still printed `Saved` and reported indexing pending. Restoring the model and running `nunc reindex` made that note searchable.
 
 The isolated development journal exercised another recovery case. Its old manifest configuration was incompatible, so the first capture reported pending indexing and retained its file. After reindex, keyword retrieval returned that note's ID. The next `log` and keyword search returned the same new ID without a reindex between them. The offline integration test also verified direct log, metadata-bearing write, and FIFO publication while an external source remained pending. [Journal publication design](SOURCE_SYNC.md#journal-publication)
+
+## Journal-only recovery
+
+In an isolated Git repository with a semantic index, an edit to a saved note and a separate edit to a registered source were left pending. `nunc sync --journal --json` reported one new embedding and one deleted obsolete chunk. A paraphrased query recovered the edited note at its original ID with score 0.8648. The previous source remained visible, the external edit remained unpublished, and search reported stale inputs.
+
+The isolated development journal returned the new recovery decision immediately after `log`. A separate warning identified stale inputs. `sync --journal --json` removed 11 obsolete index chunks without embedding anything, and the same query then returned the decision without a warning.
+
+Offline CLI tests verified fresh journal-only initialization, repeatable no-change recovery, watcher-driven deletion, and cleanup of a restored tombstoned file. A separate test verified that Git capture and consolidation both published their journal records while a source edit stayed pending. Formatting, both Clippy configurations, 99 enabled tests in each Rust suite, and 13 Python checks passed. [Recovery commands](CLI.md#recover-journal-changes)

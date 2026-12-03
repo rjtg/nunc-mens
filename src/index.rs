@@ -25,6 +25,9 @@ use std::rc::Rc;
 pub(crate) mod health;
 #[path = "index_source.rs"]
 mod source;
+#[path = "index_source_observations.rs"]
+mod source_observations;
+pub(crate) use source_observations::IndexedObservation;
 
 const INDEX_NAME: &str = "index.sqlite3";
 const VERSION: u32 = 2;
@@ -532,6 +535,7 @@ fn store_search_metadata(tx: &Transaction<'_>, snapshot: &Snapshot) -> Result<()
         DROP TABLE IF EXISTS snapshot_freshness;
         DROP TABLE IF EXISTS snapshot_source_manifest;",
     )?;
+    source_observations::store(tx, snapshot)?;
     write_input_manifest(
         tx,
         &snapshot.digest,
@@ -1539,6 +1543,14 @@ mod tests {
             .context("missing replacement")?;
         assert_eq!((changed.files, changed.bytes), (1, 14));
         index.refresh_sources(&mut model, &selection)?;
+        let parent = crate::documents::source_id(Path::new("note.md"))?;
+        let reader = index.read(MODEL)?.context("missing source index")?;
+        let stored = reader
+            .source_observation(&parent)?
+            .context("missing source observation")?;
+        let current = crate::documents::Sources::open(&repo)?.inspect(Path::new("note.md"))?;
+        assert!(stored.stamp == current && current.is_some());
+        drop(reader);
 
         fs::remove_file(path)?;
         let deleted = index
@@ -1547,6 +1559,13 @@ mod tests {
         assert_eq!((deleted.files, deleted.bytes), (1, 14));
         assert_ne!(changed, deleted);
         assert_eq!(index.refresh_sources(&mut model, &selection)?.deleted, 1);
+        assert!(
+            index
+                .read(MODEL)?
+                .context("missing source index")?
+                .source_observation(&parent)?
+                .is_none()
+        );
         assert_eq!(
             index
                 .source_watch_changes(MODEL, &selection, &mut cache)?

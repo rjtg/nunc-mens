@@ -2265,12 +2265,142 @@ fn freshness_detects_changed_sources_with_restored_mtime_and_handles_legacy_inde
         .path();
     {
         let conn = rusqlite::Connection::open(index.join("index.sqlite3"))?;
-        conn.execute_batch("DROP TABLE snapshot_inputs;")?;
+        conn.execute_batch("DROP TABLE snapshot_inputs; DROP TABLE source_observations;")?;
     }
     assert_eq!(search()?, original);
+    let hit_status = || -> Result<Value> {
+        let report = fixture.json(&[
+            "search",
+            "--mode",
+            "keyword",
+            "--freshness",
+            "hits",
+            "--json",
+            "WriterLock",
+        ])?;
+        Ok(report["source_freshness"]["docs/checkpoint.md"]["status"].clone())
+    };
+    assert_eq!(hit_status()?, "unavailable");
     fixture.run(&["reindex", "--keyword-only"])?;
+    assert_eq!(hit_status()?, "unchanged_metadata");
     fs::remove_file(&document)?;
     assert_eq!(search()?["pipeline"]["index_freshness"], "stale");
+    Ok(())
+}
+
+#[test]
+fn hit_freshness_is_bounded_and_preserves_search_results() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let docs = fixture.repo.join("docs");
+    fs::create_dir(&docs)?;
+    let path = docs.join("probe.md");
+    let body = format!("# Probe\n\n{}", "SourceMarker unique data\n\n".repeat(180));
+    fs::write(&path, &body)?;
+    fixture.log_id("SourceMarker journal record")?;
+    fixture.run(&["reindex", "--keyword-only", "--source", "docs"])?;
+    let search = |policy: &str| {
+        fixture.json(&[
+            "search",
+            "--mode",
+            "keyword",
+            "--json",
+            "--explain",
+            "--freshness",
+            policy,
+            "--limit",
+            "20",
+            "SourceMarker",
+        ])
+    };
+    let ordinary = search("off")?;
+    let report = search("hits")?;
+    assert_eq!(report["results"], ordinary["results"]);
+    assert_eq!(report["pipeline"]["index_freshness"], "hits");
+    let statuses = report["source_freshness"]
+        .as_object()
+        .context("missing freshness")?;
+    assert_eq!(statuses.len(), 1);
+    assert!(
+        report["results"]
+            .as_array()
+            .context("missing hits")?
+            .iter()
+            .filter(|hit| hit["path"] == "docs/probe.md")
+            .count()
+            > 1
+    );
+    let observed = &statuses["docs/probe.md"];
+    assert_eq!(observed["status"], "unchanged_metadata");
+    assert_eq!(observed["indexed_mtime"], observed["current_mtime"]);
+    assert!(observed["indexed_at"].is_string());
+    assert_eq!(report["warnings"], serde_json::json!([]));
+
+    fs::write(docs.join("unseen.md"), "SourceMarker unpublished addition")?;
+    assert_eq!(search("hits")?, report);
+    let original_time = fs::metadata(&path)?.modified()?;
+    let set_time = |time| {
+        fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_times(fs::FileTimes::new().set_modified(time))
+    };
+    set_time(original_time - Duration::from_secs(60))?;
+    let stale = search("hits")?;
+    assert_eq!(stale["results"], ordinary["results"]);
+    assert_eq!(
+        stale["source_freshness"]["docs/probe.md"]["status"],
+        "possibly_stale"
+    );
+    assert_ne!(
+        stale["source_freshness"]["docs/probe.md"]["current_mtime"],
+        observed["indexed_mtime"]
+    );
+    assert_eq!(stale["warnings"].as_array().map(Vec::len), Some(1));
+    fs::write(&path, body.replace("SourceMarker", "HiddenMarker"))?;
+    set_time(original_time)?;
+    let same_mtime = search("hits")?;
+    assert_eq!(
+        same_mtime["source_freshness"]["docs/probe.md"]["current_mtime"],
+        observed["indexed_mtime"]
+    );
+    assert_eq!(
+        same_mtime["source_freshness"]["docs/probe.md"]["status"],
+        "possibly_stale"
+    );
+
+    if unsafe { libc::geteuid() } != 0 {
+        fs::set_permissions(&docs, fs::Permissions::from_mode(0o000))?;
+        let unreachable = search("hits");
+        fs::set_permissions(&docs, fs::Permissions::from_mode(0o700))?;
+        assert_eq!(
+            unreachable?["source_freshness"]["docs/probe.md"]["status"],
+            "unavailable"
+        );
+    }
+    fs::remove_file(&path)?;
+    assert_eq!(
+        search("hits")?["source_freshness"]["docs/probe.md"]["status"],
+        "missing"
+    );
+    std::os::unix::fs::symlink(&fixture.state, &path)?;
+    assert_eq!(
+        search("hits")?["source_freshness"]["docs/probe.md"]["status"],
+        "unavailable"
+    );
+
+    let journal = fixture.json(&[
+        "search",
+        "--mode",
+        "keyword",
+        "--json",
+        "--freshness",
+        "hits",
+        "--type",
+        "memory",
+        "SourceMarker",
+    ])?;
+    assert_eq!(journal["warnings"], serde_json::json!([]));
+    assert!(journal.get("source_freshness").is_none());
     Ok(())
 }
 
@@ -2302,6 +2432,12 @@ fn socket_search_freshness_uses_published_snapshot_by_default() -> Result<()> {
     assert_eq!(standalone["warnings"].as_array().map(Vec::len), Some(1));
     assert_eq!(standalone["results"], resident["results"]);
     assert_eq!(search(&["--server", "--freshness", "full"])?, standalone);
+    let hits = search(&["--server", "--freshness", "hits"])?;
+    assert_eq!(hits["results"], resident["results"]);
+    assert_eq!(
+        hits["source_freshness"]["reference.md"]["status"],
+        "possibly_stale"
+    );
 
     let path = fixture.local().join("config.toml");
     let mut config: toml::Table = toml::from_str(&fs::read_to_string(&path)?)?;

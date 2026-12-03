@@ -363,3 +363,9 @@ The 0.3.2 executable saved the watcherless publication decision with `nunc log` 
 The real-model socket test held source modifications, one addition, and one deletion pending with `serve --search-socket --no-watcher`. `sync --source-dir docs/selected` published the complete selected revision while retaining an earlier revision outside the scope. The FIFO published a newly captured note, and the same projection survived a server restart. Formatting, both Clippy configurations, the default (103 tests) and profiling (104 tests) suites, and 13 Python checks passed. The real-model test ran separately.
 
 The optimized watcherless CLI returned byte-identical search responses on unchanged indexes of 1,000 to 100,000 chunks. Four clients per run saw complete post-publication results in keyword, semantic, hybrid, and exact-file hybrid modes. [Benchmark details](BENCHMARK_WATCHER.md#opt-in-explicit-publication)
+
+## Hit freshness
+
+An isolated source edit left the published text searchable. `nunc search --freshness hits --mode keyword --json FreshnessMarker` returned the published revision and `possibly_stale` for its source path. An early integration test uncovered a chunk ID being used to retrieve parent metadata. After correcting that lookup, a development note recorded the decision, and the query `Why should source metadata lookup use the document identity rather than the passage identifier?` returned that note first with cosine similarity 0.8917.
+
+Tests cover source changes with an unchanged modification time, same-content touches, missing paths, inaccessible directories, symlink replacements, duplicate hit paths, a journal-only query and legacy index hydration. Real socket benchmarks paired 88 policy requests on two source filesystems. All pairs produced the same ranking and hit content. [Benchmark details](BENCHMARK_WATCHER.md#hit-only-metadata-checks)

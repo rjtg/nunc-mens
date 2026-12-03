@@ -436,7 +436,7 @@ struct SearchArgs {
     /// Use the running repository search socket.
     #[arg(long)]
     server: bool,
-    /// Validate the index against disk (standalone default) or read the published snapshot (server default).
+    /// Check all indexed inputs, only returned source files, or skip validation.
     #[arg(long, value_enum)]
     freshness: Option<search::FreshnessMode>,
     /// Save sanitized retrieval evidence locally and print its query ID on stderr.
@@ -938,6 +938,9 @@ fn render_search(
     } else {
         for warning in found.warnings {
             writeln!(err, "nunc: {warning}")?;
+        }
+        for (path, freshness) in &found.source_freshness {
+            freshness.write(err, path)?;
         }
         if let Some(pipeline) = &found.pipeline {
             pipeline.write(err)?;

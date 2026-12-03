@@ -35,6 +35,8 @@ The watcher and the search worker share one mutex-protected ONNX session, keyed 
 
 `serve --no-watcher` leaves the FIFO and optional search socket running without starting the background index worker. It shares the existing explicit publication path. New captures can still publish inline. Search explanations attach the SQLite content revision while the result projection is held consistently. A process using the same state directory can publish through `sync` or `reindex`. Search validates the reader on the next request, including after index replacement.
 
+Source observations are keyed by parent ID in an additive SQLite table. Source publication updates affected observations in its existing transaction. Full reindex can populate the table from the source manifest. Journal-only updates leave it alone. Hit freshness looks up one indexed observation per returned source path while the read lease is held, then releases the index lock before inspecting filesystem metadata through descriptor-relative opens. The index observation and hit always come from the same projection. Reports remain separate from context-budgeted hit bodies.
+
 ## SQLite and recovery
 
 Schema version 2 adds a parent table and replaces single-memory rows with chunk rows. The metadata table records repository identity, model revision and dimensions, strategy and snapshot digest. Chunk rows reference parents and hold byte and line provenance, hashes and 384 little-endian IEEE-754 f32 values. A version 1 database is rebuilt automatically by `reindex` from durable Markdown and sources. Model incompatibility requires a full rebuild. No migration rewrites entry files.

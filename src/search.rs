@@ -18,6 +18,7 @@ use std::path::{Component, Path, PathBuf};
 mod budget;
 mod example;
 mod fusion;
+mod hit_freshness;
 pub(crate) mod markdown;
 mod pipeline;
 pub(crate) use budget::{Encoding as BudgetEncoding, Usage as BudgetUsage};
@@ -30,6 +31,8 @@ pub(crate) struct Results {
     pub repo_id: String,
     pub warnings: Vec<String>,
     pub results: Vec<Match>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub source_freshness: hit_freshness::Report,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub budget: Option<budget::Usage>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -89,6 +92,7 @@ pub(crate) enum Sort {
 #[serde(rename_all = "lowercase")]
 pub(crate) enum FreshnessMode {
     Off,
+    Hits,
     Full,
 }
 
@@ -811,8 +815,19 @@ pub(crate) fn search_with(
         && !(shared_model.is_some() && profile::ablation("NUNC_PROFILE_NO_FRESHNESS"));
     let digest = reader.digest.clone();
     let baseline = verify.then(|| reader.freshness()).transpose()?;
+    let hit_observations = match freshness_mode {
+        FreshnessMode::Hits => hit_freshness::indexed(&reader, &results),
+        _ => Default::default(),
+    };
     drop(reader);
     checkpoint()?;
+    let source_freshness = if hit_observations.is_empty() {
+        hit_freshness::Report::new()
+    } else {
+        profile::measure(Stage::Freshness, || {
+            hit_freshness::inspect(repo, hit_observations, checkpoint)
+        })?
+    };
     let current = baseline.map(|stored_freshness| {
         profile::measure(Stage::Freshness, || {
             snapshot_is_current(
@@ -833,6 +848,9 @@ pub(crate) fn search_with(
         })
     });
     let (freshness, warning) = match current {
+        None if matches!(freshness_mode, FreshnessMode::Hits) => {
+            ("hits", hit_freshness::warning(&source_freshness))
+        }
         None => ("unchecked", None),
         Some(Ok(true)) => ("current", None),
         Some(Ok(false)) => (
@@ -896,6 +914,7 @@ pub(crate) fn search_with(
         repo_id: repo.id.clone(),
         warnings: warning.into_iter().collect(),
         results,
+        source_freshness,
         budget,
         temporal_context,
         reference,

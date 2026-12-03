@@ -165,6 +165,16 @@ explicit publication trial to measure the production server mode. Use
 that each result came from a complete revision and that the server emitted
 no background indexing profile.
 
+To compare the `off` and `hits` freshness modes, use the same profiling
+binary and run the following command separately for each source filesystem.
+The benchmark creates and cleans up an isolated Git repository beneath
+`--source-root` and keeps the index in a separate temporary directory.
+
+```sh
+python3 -B -m benchmarks.performance.compare_hit_freshness \
+  --nunc target/release/nunc --source-root /tmp --output /tmp/hit-freshness.jsonl
+```
+
 This runner constructs its own Git repository and index with variable-length
 documents and records a no-change explicit reindex. It adds, updates, and
 deletes sources. The default experiment deliberately makes the writer wait

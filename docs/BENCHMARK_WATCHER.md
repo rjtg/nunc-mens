@@ -78,6 +78,23 @@ The 0.3.2 binary repeated the unchanged exact-file keyword trial at four sizes. 
 
 In the 419-chunk change fixture, four concurrent clients per run overlapped a full explicit reindex after one file was edited, one added and one deleted. The harness delayed the writer for 300 ms by holding a shared index lock to coordinate overlap. All queued queries returned a complete new snapshot. Each trial embedded two chunks and deleted two. The median client times were 344.6 ms for keyword, 350.1 ms for semantic, 343.7 ms for hybrid and 339.7 ms for exact-file hybrid. The small sample and injected wait limit these measurements to the controlled overlap workload. [Raw scale and overlap data](../benchmarks/performance/results/explicit-publication-linux-x86_64.jsonl.gz)
 
+### Hit-only metadata checks
+
+The watcherless socket served a 1,000-file keyword fixture. Each result came from a different file. The runner alternated `off` and `hits`, with ten warm measurements per limit and policy on each filesystem. All 88 policy pairs matched in ordering, scores and hit content. The filesystem label is from `stat -f`. The SQLite index lived on tmpfs in both trials.
+
+| Source filesystem | Distinct hit paths | Client median, off | Client median, hits | Post-read stat and report median |
+| --- | ---: | ---: | ---: | ---: |
+| tmpfs | 1 | 25.0 ms | 25.0 ms | 0.02 ms |
+| tmpfs | 10 | 24.8 ms | 25.2 ms | 0.07 ms |
+| tmpfs | 100 | 23.3 ms | 24.8 ms | 0.58 ms |
+| tmpfs | 1,000 | 44.3 ms | 63.7 ms | 5.83 ms |
+| ext2/ext3 | 1 | 24.8 ms | 24.9 ms | 0.04 ms |
+| ext2/ext3 | 10 | 24.7 ms | 25.0 ms | 0.13 ms |
+| ext2/ext3 | 100 | 23.2 ms | 25.1 ms | 0.82 ms |
+| ext2/ext3 | 1,000 | 43.0 ms | 64.7 ms | 7.45 ms |
+
+The client figure includes database lookups, formatting and socket transfer. The profiled freshness stage covers the filesystem checks after releasing the index read lock and the assembly of the report. The fixture and operating-system caches were warm. [Raw measurements](../benchmarks/performance/results/hit-freshness-linux-x86_64.jsonl.gz)
+
 ## Batch update with queued readers
 
 A separate fixture held 419 chunks from source files with 1–16 headings. The batch changed one file, added one, and deleted one. Unchanged explicit reindex held the ledger for 4.26 ms, embedded nothing, and took 1.96 seconds overall. The changed reindex embedded two chunks and deleted two. In the deliberate overlap trial, the harness held a shared index lock until four socket clients were queued behind the reindex's exclusive ledger lock.

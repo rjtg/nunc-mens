@@ -132,6 +132,8 @@ pub(crate) struct Snapshot {
     pub freshness: Option<String>,
     pub input_manifest: InputManifest,
     pub affected_parents: Option<BTreeSet<String>>,
+    // None replaces the full source projection. A journal publication has an empty selection.
+    pub observed_sources: Option<Vec<PathBuf>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -367,6 +369,7 @@ impl Snapshot {
             cleanup_pending,
             snapshot: Self {
                 affected_parents: Some(affected),
+                observed_sources: Some(Vec::new()),
                 documents,
                 digest: manifest.projection_digest()?,
                 chunking: config.chunking,
@@ -428,6 +431,7 @@ impl Snapshot {
             freshness: fingerprint.finish(),
             input_manifest,
             affected_parents: None,
+            observed_sources: None,
         })
     }
 
@@ -488,6 +492,7 @@ impl Snapshot {
                 freshness: None,
                 input_manifest: manifest,
                 affected_parents: Some(affected),
+                observed_sources: Some(observed.keys().cloned().collect()),
             },
             paths,
             observed,
@@ -610,6 +615,15 @@ pub(crate) struct InputManifest {
 }
 
 impl InputManifest {
+    pub(crate) fn source_paths(&self) -> impl Iterator<Item = &Path> {
+        self.files.keys().map(PathBuf::as_path)
+    }
+
+    pub(crate) fn source_revision(&self, path: &Path) -> Option<(&str, Option<&SourceStamp>)> {
+        let state = self.files.get(path)?;
+        Some((state.revision.as_deref()?, state.stamp.as_ref()))
+    }
+
     pub(crate) fn projection_digest(&self) -> Result<String> {
         Ok(format!("scope:{}", hash(&serde_json::to_vec(self)?)))
     }
@@ -894,7 +908,7 @@ fn source_document(path: &Path, text: String) -> Result<Document> {
     ))
 }
 
-fn source_id(path: &Path) -> Result<String> {
+pub(crate) fn source_id(path: &Path) -> Result<String> {
     let name = path.to_str().context("source path must be UTF-8")?;
     Ok(format!("source:{}", hash(name.as_bytes())))
 }
@@ -1030,13 +1044,13 @@ fn source_files(repo: &Repo, roots: &[PathBuf]) -> Result<BTreeSet<PathBuf>> {
     Ok(files)
 }
 
-struct Sources {
+pub(crate) struct Sources {
     root: File,
     parent: Option<(PathBuf, File)>,
 }
 
 impl Sources {
-    fn open(repo: &Repo) -> Result<Self> {
+    pub(crate) fn open(repo: &Repo) -> Result<Self> {
         Ok(Self {
             root: File::open(&repo.root)?,
             parent: None,
@@ -1044,51 +1058,76 @@ impl Sources {
     }
 
     fn file(&mut self, path: &Path) -> Result<Option<File>> {
-        const FLAGS: OFlags = OFlags::RDONLY
-            .union(OFlags::CLOEXEC)
-            .union(OFlags::NOFOLLOW)
-            .union(OFlags::NONBLOCK);
         use rustix::io::Errno;
-
-        let mut open = || -> Result<File, Errno> {
-            let parent = path.parent().ok_or(Errno::INVAL)?;
-            let name = path.file_name().ok_or(Errno::INVAL)?;
-            if !self
-                .parent
-                .as_ref()
-                .is_some_and(|(cached, _)| cached == parent)
-            {
-                self.parent = None;
-                let mut dir = None;
-                for component in parent.components() {
-                    dir = Some(
-                        openat(
-                            dir.as_ref().unwrap_or(&self.root),
-                            component.as_os_str(),
-                            FLAGS | OFlags::DIRECTORY,
-                            Mode::empty(),
-                        )?
-                        .into(),
-                    );
-                }
-                self.parent = dir.map(|dir| (parent.to_path_buf(), dir));
-            }
-            let dir = self.parent.as_ref().map_or(&self.root, |(_, dir)| dir);
-            openat(dir, name, FLAGS, Mode::empty()).map(File::from)
-        };
-        match open() {
+        match self.open_file(path, OFlags::RDONLY | OFlags::NONBLOCK) {
             Ok(file) => Ok(Some(file)),
             Err(Errno::NOENT | Errno::LOOP | Errno::NOTDIR) => Ok(None),
             Err(error) => Err(error).with_context(|| format!("read source {}", path.display())),
         }
     }
+
+    pub(crate) fn inspect(&mut self, path: &Path) -> Result<Option<SourceStamp>> {
+        let path = crate::repo::source_path(path)?;
+        // A path may have been moved since the previous result was inspected.
+        self.parent = None;
+        // Linux can open a metadata-only descriptor even when the file is unreadable.
+        #[cfg(target_os = "linux")]
+        let flags = OFlags::PATH;
+        #[cfg(not(target_os = "linux"))]
+        let flags = OFlags::RDONLY | OFlags::NONBLOCK;
+        let file = match self.open_file(&path, flags) {
+            Ok(file) => file,
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(error) => return Err(error).context("open source for metadata"),
+        };
+        let metadata = file.metadata()?;
+        ensure!(metadata.is_file(), "source is no longer a regular file");
+        Ok(Some(stamp(&metadata)))
+    }
+
+    fn open_file(&mut self, path: &Path, access: OFlags) -> Result<File, rustix::io::Errno> {
+        const FLAGS: OFlags = OFlags::CLOEXEC
+            .union(OFlags::NOFOLLOW)
+            .union(OFlags::NONBLOCK);
+        use rustix::io::Errno;
+        let parent = path.parent().ok_or(Errno::INVAL)?;
+        let name = path.file_name().ok_or(Errno::INVAL)?;
+        if !self
+            .parent
+            .as_ref()
+            .is_some_and(|(cached, _)| cached == parent)
+        {
+            self.parent = None;
+            let mut dir = None;
+            for component in parent.components() {
+                dir = Some(
+                    openat(
+                        dir.as_ref().unwrap_or(&self.root),
+                        component.as_os_str(),
+                        FLAGS | OFlags::RDONLY | OFlags::DIRECTORY,
+                        Mode::empty(),
+                    )?
+                    .into(),
+                );
+            }
+            self.parent = dir.map(|dir| (parent.to_path_buf(), dir));
+        }
+        let dir = self.parent.as_ref().map_or(&self.root, |(_, dir)| dir);
+        openat(dir, name, FLAGS | access, Mode::empty()).map(File::from)
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
-struct SourceStamp {
+pub(crate) struct SourceStamp {
     fields: [u64; 6],
     changed: (i64, i64),
     modified: (i64, i64),
+}
+
+impl SourceStamp {
+    pub(crate) fn mtime(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        chrono::DateTime::from_timestamp(self.modified.0, self.modified.1.try_into().ok()?)
+    }
 }
 
 fn source_stamp(file: Option<&File>) -> Result<Option<SourceStamp>> {

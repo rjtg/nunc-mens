@@ -1,12 +1,14 @@
 use crate::chunk::Strategy;
 use crate::documents::{Kind, Provenance, snapshot_is_current};
-use crate::index::{Index, IndexedRow, ReadCache, Reader};
+use crate::index::{Index, ReadCache, Reader};
 use crate::ledger::Guard;
 use crate::model::{LocalModel, MODEL, SharedModel};
 use crate::profile::{self, Stage};
 use crate::repo::{Repo, SourceLocation, source_path};
 use crate::timeline::{self, DatedEvent, NeighborReport, TimeFilter, parse_timestamp};
-use crate::vectors::{self, cosine};
+use crate::vectors;
+#[cfg(test)]
+use crate::vectors::cosine;
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, TimeDelta, Utc};
 use clap::ValueEnum;
@@ -16,6 +18,7 @@ use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
 
 mod budget;
+mod candidates;
 mod example;
 mod fusion;
 mod hit_freshness;
@@ -66,11 +69,6 @@ impl Mode {
             Self::Hybrid => "hybrid",
         }
     }
-}
-
-enum Evidence<'a> {
-    Vector(&'a [f32]),
-    Keyword { bm25: Option<f64>, exact: bool },
 }
 
 #[derive(Clone, Copy, Debug, Default, Serialize, ValueEnum)]
@@ -566,227 +564,21 @@ pub(crate) fn search_with(
         .map(|vector| vectors::norm(vector, MODEL.dimensions))
         .transpose()?;
     drop(index_read);
-    let one_per_parent = options.one_per_parent
-        || options.max_tokens.is_some()
-        || options.neighbor_window.is_some()
-        || reference.is_some();
-    let source_counts = options.explain.then(pipeline::SourceCounts::default);
-    let mut counts = options
-        .explain
-        .then(|| pipeline::RankingCounts::new(one_per_parent));
-    let hybrid = options.mode == Mode::Hybrid;
-    let branch_limit = if hybrid {
-        fusion::limit(options.limit)
-    } else {
-        options.limit
-    };
-    let mut semantic = Vec::new();
-    let mut keyword = Vec::new();
-    let keyword_scope = options.explain.then(pipeline::SourceCounts::default);
-    let mut keyword_eligible = 0;
-    let include = |path: &str| {
-        let _filter = profile::span(Stage::SourceFilter);
-        let included = filter.includes(path);
-        if let Some(counts) = &source_counts {
-            counts.check(included);
-        }
-        included
-    };
-    let mut visited = 0;
-    let mut visit = |row: IndexedRow<'_, '_>, evidence: Evidence<'_>| -> Result<()> {
-        if visited == 0 {
-            checkpoint()?;
-        }
-        visited = (visited + 1) % 256;
-        let filter_span = profile::span(Stage::VisibilityFilter);
-        let keyword_branch = matches!(evidence, Evidence::Keyword { .. });
-        let counts = if hybrid && keyword_branch {
-            None
-        } else {
-            counts.as_mut()
-        };
-        let parent = row.parent_id()?;
-        if reference.as_ref().is_some_and(|source| source.id == parent) {
-            if let Some(counts) = counts {
-                counts.reference += 1;
-            }
-            return Ok(());
-        }
-        let entry = uuid::Uuid::parse_str(parent).ok();
-        let visibility = if let Some(id) = entry {
-            if guard.ledger.forgotten(id) {
-                if let Some(counts) = counts {
-                    counts.forgotten += 1;
-                }
-                return Ok(());
-            }
-            if !options.raw && guard.ledger.hidden(&archives, id) {
-                if let Some(counts) = counts {
-                    counts.archived += 1;
-                }
-                return Ok(());
-            }
-            Some(guard.ledger.visibility(&archives, id))
-        } else {
-            None
-        };
-        let id = row.id()?;
-        let timestamp = row.timestamp()?.and_then(parse_timestamp);
-        if !options.time.includes(timestamp)
-            || (options.neighbor_window.is_some() && timestamp.is_none())
-        {
-            if let Some(counts) = counts {
-                counts.temporal += 1;
-            }
-            return Ok(());
-        }
-        drop(filter_span);
-        let (base, similarity, bm25, exact_match) = match evidence {
-            Evidence::Vector(candidate) => {
-                let similarity = cosine(
-                    vector.as_deref().context("missing query vector")?,
-                    query_norm.context("missing query norm")?,
-                    candidate,
-                )?;
-                (similarity, Some(similarity), None, None)
-            }
-            Evidence::Keyword { bm25, exact } => {
-                // FTS5's native BM25 is negative with stronger matches.
-                let strength = bm25.map_or(0.0, |rank| (-rank).max(0.0));
-                let base = if exact { 1.0 } else { 0.0 } + strength / (1.0 + strength);
-                (base, None, bm25, Some(exact))
-            }
-        };
-        if let Some(counts) = counts
-            && !hybrid
-        {
-            counts.scored(parent);
-        }
-        if hybrid && keyword_branch {
-            keyword_eligible += 1;
-        }
-        let boost = recency(timestamp, now, &settings);
-        let score = if hybrid { base } else { base + boost };
-        let best = if keyword_branch {
-            &mut keyword
-        } else {
-            &mut semantic
-        };
-        let key = RankKey {
-            parent,
-            chunk: id,
-            timestamp,
-            score,
-        };
-        if let Some(offset) = rank_position(
-            best,
-            key,
-            branch_limit,
-            if hybrid { Sort::Semantic } else { options.sort },
-            !hybrid && one_per_parent,
-        ) {
-            insert_ranked(
-                best,
-                offset,
-                Candidate {
-                    parent: parent.to_owned(),
-                    chunk: id.to_owned(),
-                    timestamp,
-                    visibility,
-                    score,
-                    similarity,
-                    bm25,
-                    exact_match,
-                    boost,
-                    fusion: None,
-                },
-                branch_limit,
-            );
-        }
-        Ok(())
-    };
-    // Explain must still count the complete type scope before the path filter.
-    let indexed_scope = if options.explain {
-        None
-    } else {
-        filter.indexed_scope()?
-    };
-    let metadata = (!options.metadata_filter.is_empty())
-        .then(|| serde_json::to_string(options.metadata_filter))
-        .transpose()?;
-    if options.mode != Mode::Keyword {
-        let _scan = profile::span(Stage::VectorScan);
-        reader.scan_scoped(
-            filter.kind,
-            indexed_scope.as_deref(),
-            metadata.as_deref(),
-            include,
-            |row, vector| visit(row, Evidence::Vector(vector)),
-        )?;
+    let shortlist = candidates::Scan {
+        query,
+        vector: vector.as_deref().zip(query_norm),
+        reference_id: reference.as_ref().map(|source| source.id.as_str()),
+        filter: &filter,
+        ledger: &guard.ledger,
+        archives: &archives,
+        options: &options,
+        settings: &settings,
+        now,
     }
-    if options.mode != Mode::Semantic {
-        let _scan = profile::span(Stage::KeywordScan);
-        let Query::Text(text) = query else {
-            anyhow::bail!("keyword and hybrid modes require a text query")
-        };
-        reader.scan_keyword(
-            filter.kind,
-            text,
-            indexed_scope.as_deref(),
-            metadata.as_deref(),
-            |path| {
-                if hybrid {
-                    let _filter = profile::span(Stage::SourceFilter);
-                    let included = filter.includes(path);
-                    if let Some(counts) = &keyword_scope {
-                        counts.check(included);
-                    }
-                    included
-                } else {
-                    include(path)
-                }
-            },
-            |row, bm25, exact| visit(row, Evidence::Keyword { bm25, exact }),
-        )?;
-    }
-    checkpoint()?;
-    let mut fusion_counts = None;
-    let candidates = if hybrid {
-        let _fusion = profile::span(Stage::Fusion);
-        fusion_counts = keyword_scope.map(|scope| {
-            pipeline::FusionCounts::new(
-                branch_limit,
-                semantic.len(),
-                keyword.len(),
-                scope,
-                keyword_eligible,
-            )
-        });
-        let mut best = Vec::new();
-        for candidate in fusion::combine(semantic, keyword) {
-            if let Some(counts) = &mut counts {
-                counts.scored(&candidate.parent);
-            }
-            let key = RankKey {
-                parent: &candidate.parent,
-                chunk: &candidate.chunk,
-                timestamp: candidate.timestamp,
-                score: candidate.score,
-            };
-            if let Some(offset) =
-                rank_position(&mut best, key, options.limit, options.sort, one_per_parent)
-            {
-                insert_ranked(&mut best, offset, candidate, options.limit);
-            }
-        }
-        best
-    } else if options.mode == Mode::Keyword {
-        keyword
-    } else {
-        semantic
-    };
+    .collect(&reader, checkpoint)?;
     let context = profile::span(Stage::Context);
-    let best = candidates
+    let best = shortlist
+        .ranked
         .into_iter()
         .enumerate()
         .map(|(offset, candidate)| materialize(&reader, candidate, offset + 1, &options))
@@ -895,10 +687,11 @@ pub(crate) fn search_with(
     } else {
         None
     };
-    let pipeline = counts.zip(source_counts).map(|(counts, source)| {
+    let pipeline = shortlist.counts.map(|counts| {
         counts
+            .ranking
             .finish(
-                source,
+                counts.source,
                 options.mode,
                 pipeline::IndexEvidence {
                     index_freshness: freshness,
@@ -908,7 +701,7 @@ pub(crate) fn search_with(
                 before_budget,
                 results.len(),
             )
-            .with_fusion(fusion_counts)
+            .with_fusion(counts.fusion)
     });
     Ok(Results {
         index_digest: digest,

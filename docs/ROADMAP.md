@@ -18,6 +18,8 @@ The 0.2.0 release provides worktree-local Markdown capture, FIFO writing with an
 
 When work starts on a GitHub issue, set its native issue status to **In progress** so it appears in the `category:started` view.
 
+Bundle routine fixes and internal refactors. Prepare releases for significant user-facing changes or milestones.
+
 | Milestone | Scope and dependency order | Priority |
 | --- | --- | --- |
 | Trustworthy local storage | #10 deep diagnostics and repair and #21 reversible archive are complete. #37 has standalone and socket consistency checks, including visibility after a warmed embedding lookup. #39 completed the foreground watcher and scoped reconciliation on the shared index path, building on #25 and #32. | Critical path |
@@ -44,7 +46,7 @@ The [#8 report](BENCHMARK_QMD.md) covers 306 measured queries over 16 documents 
 | [#51](https://github.com/rjtg/nunc-mens/issues/51) | Design longitudinal agent tasks and independent grading before collecting experimental results. Standard navigation and hybrid retrieval can establish controls before #50 supplies the correlation arm. |
 | [#52](https://github.com/rjtg/nunc-mens/issues/52), [#53](https://github.com/rjtg/nunc-mens/issues/53) | The [component baseline](BENCHMARK_COMPONENTS.md) provides workload and noise controls. The [assessment](REFACTORING_PLAN.md) defines three scoped follow-ups and their characterization tests. |
 | [#54](https://github.com/rjtg/nunc-mens/issues/54) | Add read-only pair selection and unified diff preview to duplicate review. Reuse the CLI diff renderer and existing review state. This can advance independently of the refactoring assessment. |
-| [#55](https://github.com/rjtg/nunc-mens/issues/55), [#56](https://github.com/rjtg/nunc-mens/issues/56), [#57](https://github.com/rjtg/nunc-mens/issues/57) | Extract ranked candidate collection before #50 and #57. Projection write consolidation in #56 can advance independently with the existing sync benchmarks. The validated search boundary in #57 prepares the adapter under #12. |
+| [#55](https://github.com/rjtg/nunc-mens/issues/55), [#56](https://github.com/rjtg/nunc-mens/issues/56), [#57](https://github.com/rjtg/nunc-mens/issues/57) | #55 separates ranked candidate collection from context assembly for #50 and #57. Projection write consolidation in #56 can advance independently with the existing sync benchmarks. The validated search boundary in #57 prepares the adapter under #12. |
 
 ## Audit notes and risks
 

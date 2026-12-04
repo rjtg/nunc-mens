@@ -24,6 +24,7 @@ CLI → Repo + Config
 - Short-memory review reads durable memory bodies under the shared ledger lock and uses the offline chunking token estimate. It skips hidden records before counting and needs neither SQLite nor an embedding model.
 - Search by example and topic grouping share indexed passage pooling. Search resolves a durable reference and verifies its body hash, then averages up to 64 stored passage vectors. It excludes the reference parent and uses the same ranking, filters and context formats as text search.
 - Search explanation counts are collected during the existing scan, when requested. The source-scope counters observe SQLite rows after type selection. Ranking counters track visibility, dates and scored parents. The report separates top-K truncation from post-ranking budget omissions.
+- Candidate collection borrows the resolved filters, ledger, index reader and cancellation checkpoint. It returns a ranked shortlist with optional diagnostic counts. The search orchestrator materializes context and applies budgets under the same index read lease. It releases that lease before filesystem freshness checks and temporal neighbor assembly.
 
 ## Persistent search transport
 

@@ -56,3 +56,28 @@ The optimized test binary was built at `a27ab246c6c8` with Rust 1.98.1 on Linux 
 The same executable ran the whole suite again as a control. Neither clock classified any of the 14 cases as faster or slower in that comparison. Identical code produced apparent CPU median shifts from −30.3% to +31.8%. Run spread was much lower for decoding and scoring 100,000 vectors than for several layout, ranking, and serialization cases. For the 100,000-vector decode case, the CPU comparison required a 5.3% difference. Several other cases required much larger differences. Use the noisy cases to reproduce workload shape and repeat them on a quieter host before judging small changes.
 
 [Raw baseline](../benchmarks/performance/results/components-baseline-linux-x86_64.jsonl.gz) · [Raw same-binary control](../benchmarks/performance/results/components-control-linux-x86_64.jsonl.gz)
+
+## Ranked candidate extraction
+
+The [#55 extraction](REFACTORING_PLAN.md#1-separate-ranked-candidate-retrieval-from-result-assembly) reused the top-K and fusion implementations. The targeted comparison used the 0.3.6 source baseline and a distinct optimized test binary built from the candidate. Both ran on logical CPU 2, using three processes and 15 batches per case.
+
+| Case | Candidate median CPU change | Required difference | Same-binary change |
+| --- | ---: | ---: | ---: |
+| fusion-100 | −25.5% | 75.3% | −10.6% |
+| fusion-1000 | −0.9% | 61.4% | +29.8% |
+| top-k-100k-100 | −16.2% | 124.9% | +48.3% |
+| top-k-10k-5 | −10.0% | 150.5% | +24.8% |
+
+All four cases were inconclusive under the existing signal rule. The same-binary control shifted by up to 48.3%. These trials establish workload coverage and the observed noise floor. [Baseline samples](../benchmarks/performance/results/candidate-collection-micro-before-linux-x86_64.jsonl.gz) · [Candidate samples](../benchmarks/performance/results/candidate-collection-micro-after-linux-x86_64.jsonl.gz) · [Control samples](../benchmarks/performance/results/candidate-collection-micro-control-linux-x86_64.jsonl.gz)
+
+The resident comparison used a single 1,000-chunk index, the pinned E5-small model, and release builds with `search-profile`. Each pass alternated the order of baseline and candidate across three trials on CPUs 4 and 5. The watcher and freshness checks were disabled. Each mode used the `SPW-000000` query, two warmup requests, and ten recorded requests per trial. Every recorded request returned identical JSON, and the timed requests reused the resident query vector in vector modes.
+
+| Mode and stage | First baseline ms | First candidate ms | Repeat baseline ms | Repeat candidate ms |
+| --- | ---: | ---: | ---: | ---: |
+| Semantic vector scan | 4.878 | 8.128 | 5.752 | 4.628 |
+| Keyword scan | 1.353 | 1.253 | 0.916 | 1.364 |
+| Hybrid vector scan | 8.070 | 6.244 | 4.898 | 5.869 |
+| Hybrid keyword scan | 1.522 | 1.252 | 0.880 | 1.087 |
+| Hybrid fusion | 0.137 | 0.097 | 0.076 | 0.083 |
+
+Values are pooled wall-time medians. Each displayed stage changed direction on the repeat, so the comparisons did not establish a performance change. [First pass](../benchmarks/performance/results/candidate-collection-resident-linux-x86_64.jsonl.gz) · [Repeat](../benchmarks/performance/results/candidate-collection-resident-repeat-linux-x86_64.jsonl.gz)

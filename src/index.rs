@@ -167,6 +167,11 @@ pub(crate) fn publish_captured(
 }
 
 impl<'a> Index<'a> {
+    #[cfg(test)]
+    pub(crate) fn for_test(repo: &'a Repo, dir: PathBuf) -> Self {
+        Self { repo, dir }
+    }
+
     pub(crate) fn for_repo(repo: &'a Repo) -> Result<Self> {
         Ok(Self {
             repo,

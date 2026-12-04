@@ -18,13 +18,15 @@ The review starts from `f9ba3e1` (0.3.5) and the [component benchmarks](BENCHMAR
 
 [Implementation issue #55](https://github.com/rjtg/nunc-mens/issues/55)
 
-[`search_with`](../src/search.rs#L483) currently owns query resolution, lock acquisition, two SQL scans, per-candidate filtering and ranking, fusion, chunk materialization, budgeting, freshness and time neighbors. A sizeable mutable closure balances per-mode counts and cancellation checkpoints. [`rank_position`](../src/search.rs#L246) already provides deterministic insertion and fusion has its own module. A concrete boundary around ranked candidates lets [#50](https://github.com/rjtg/nunc-mens/issues/50) extend retrieval without coupling it to formatted matches or freshness reports.
+Before #55, [`search_with`](https://github.com/rjtg/nunc-mens/blob/f9ba3e1/src/search.rs#L483) owned query resolution, lock acquisition, both SQL scans, ranking, fusion, chunk materialization, budgeting, freshness and time neighbors. [Candidate collection](../src/search/candidates.rs) now owns the scans, visibility and temporal predicates, ranking, and fusion. It uses the existing shortlist insertion and fusion functions. Its output gives [#50](https://github.com/rjtg/nunc-mens/issues/50) a place to extend retrieval independently of result rendering and freshness.
 
 1. Keep input resolution and ledger/index lease ownership in the orchestrator. Extract candidate collection and shortlist diagnostics using a borrowed reader, resolved scope, and cancellation checkpoint.
 2. Keep materialization and budget processing inside the index read lease. Pass only the ranked shortlist and measurements forward. Keep disk freshness and chronological neighbors at their existing points in the pipeline.
 3. Keep the existing SQL predicates, exact explain counters, branch limits, score math and tie breaking. Leave new ranking algorithms to their respective feature issues.
 
-**Risk and verification.** The exact counts for hybrid logical branches, reference exclusion, recency sorting and cancellation can change if filtering moves. The new shortlist test covers ties and repeated parents in both scan orders. Existing filter, temporal, real-model hybrid, context-budget, and socket tests cover public behavior. Characterize cancellation at a scan checkpoint in the extracted collection boundary. Compare full JSON, explanation counts and attributed bundles on the same fixture. Use the #52 shortlist and fusion slices together with the keyword, semantic and hybrid scan profiles.
+**Verification.** Shortlist tests cover ties and repeated parents in both scan orders. The cancellation test interrupts a SQLite keyword scan after the first 256 rows and checks that the original error propagates. On a shared 1,000-chunk index with the pinned model, the baseline and refactored binaries produced byte-identical output in 16 standalone and socket cases. The matrix covered all three modes, explanations, exact-file and directory scope, `--raw`, budgeted section context, attributed Markdown, and search by example.
+
+The component and resident comparisons exercised the same production stages. Timing was inconclusive across the repeated runs. [Measured results](BENCHMARK_COMPONENTS.md#ranked-candidate-extraction)
 
 ## 2. Establish a shared SQLite projection write boundary
 

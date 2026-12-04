@@ -395,3 +395,9 @@ In the isolated journal, `nunc log` saved the decision to measure both clocks. `
 `nunc write --meta topic=refactoring` saved the decision to isolate candidate selection before adding co-usage retrieval. `nunc search --freshness off --explain --json --filter topic=refactoring 'Which search responsibilities should be isolated before introducing correlation-based retrieval?'` returned that note first with cosine similarity 0.8222.
 
 The assessment added three characterization tests. They compare scoped SQLite publication with rebuilding the same durable inputs, exercise tied ranking in both scan orders, and verify that a socket query records one sanitized feedback run while preserving stdout. [Refactoring assessment](REFACTORING_PLAN.md)
+
+## Ranked candidate collection
+
+Before moving the scan, `nunc search --freshness off --explain --json --filter topic=refactoring 'Where should ranking end before adding retrieval by co-occurrence?'` retrieved the earlier structural decision first at cosine similarity 0.8540.
+
+The refactored binary saved the scan cancellation and index lease decision with `nunc write --meta topic=ranking-boundary` in the same isolated journal. After `nunc reindex`, the prompt `Where does an interrupted index scan emit its error and when is its lock released?` returned the newly saved note first at 0.8331. The explanation recorded one candidate scored and one returned, with line provenance and the pinned model revision.

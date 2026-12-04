@@ -15,12 +15,13 @@ from benchmarks.performance.summarize import tail
 from benchmarks.process import measure_command
 
 
-PROTOCOL = 1
+PROTOCOL = 2
 SELECTOR = "microbench::sample"
 PREFIX = b"nunc-micro "
 MIN_CHANGE = .05
 BUILD = ("test", "--release", "--lib", "--locked", "--no-run", "--message-format=json")
 COMPATIBILITY = ("protocol", "platform", "cpu", "affinity", "rustc", "cargo", "flags", "samples", "runs")
+CLOCKS = {"cpu": "cpu_ns", "wall": "elapsed_ns"}
 
 
 def build(workspace, offline):
@@ -105,9 +106,10 @@ def read(path):
         if len(rows) != count or {row["run"] for row in rows} != set(range(count)):
             raise ValueError(f"{path} is missing independent runs for {case}")
         if len({fixture(row) for row in rows}) != 1 or any(
-            len(row["elapsed_ns"]) != meta["samples"]
-            or min(row["elapsed_ns"], default=0) <= 0
-            or row["iterations"] < 1 or row["units"] < 1 for row in rows
+            row["iterations"] < 1 or row["units"] < 1
+            or any(len(row[key]) != meta["samples"] or min(row[key], default=0) <= 0
+                   for key in CLOCKS.values())
+            for row in rows
         ):
             raise ValueError(f"{path} contains invalid samples for {case}")
     return meta, groups
@@ -117,18 +119,18 @@ def fixture(row):
     return tuple(row[key] for key in ("unit", "units", "iterations", "warmup"))
 
 
-def distribution(rows):
-    return [ns / row["iterations"] for row in rows for ns in row["elapsed_ns"]]
+def distribution(rows, clock="cpu"):
+    return [ns / row["iterations"] for row in rows for ns in row[CLOCKS[clock]]]
 
 
-def compare(before, after):
+def compare(before, after, clock="cpu"):
     if fixture(before[0]) != fixture(after[0]):
         raise ValueError("benchmark fixture changed")
     if len(before) < 2 or len(after) < 2:
         raise ValueError("a comparison requires at least two independent runs")
-    before_medians = [median(distribution([row])) for row in before]
-    after_medians = [median(distribution([row])) for row in after]
-    old, new = median(distribution(before)), median(distribution(after))
+    before_medians = [median(distribution([row], clock)) for row in before]
+    after_medians = [median(distribution([row], clock)) for row in after]
+    old, new = median(distribution(before, clock)), median(distribution(after, clock))
     spread = max(
         (max(values) - min(values)) / median(values)
         for values in (before_medians, after_medians)
@@ -143,16 +145,16 @@ def compare(before, after):
     return change, threshold, result
 
 
-def report(path, candidate):
+def report(path, candidate, clock):
     baseline, cases = read(path)
-    print(f"Baseline `{baseline['commit'][:12]}` · {baseline['cpu']}")
+    print(f"Baseline `{baseline['commit'][:12]}` · {baseline['cpu']} · {clock} clock")
     if candidate is None:
         print("| Case | p50 µs | p95 µs | p99 µs | Units/s | Peak RSS MiB | Run median spread |")
         print("| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
         for case, rows in sorted(cases.items()):
-            times = distribution(rows)
+            times = distribution(rows, clock)
             middle = median(times)
-            medians = [median(distribution([row])) for row in rows]
+            medians = [median(distribution([row], clock)) for row in rows]
             spread = (max(medians) - min(medians)) / median(medians)
             print(f"| {case} | {middle/1e3:.2f} | {tail(times, .95)/1e3:.2f} | "
                   f"{tail(times, .99)/1e3:.2f} | {rows[0]['units']*1e9/middle:,.0f} {rows[0]['unit']} | "
@@ -166,7 +168,7 @@ def report(path, candidate):
     print("| Case | Median change | Required difference | Signal |")
     print("| --- | ---: | ---: | --- |")
     for case, rows in sorted(cases.items()):
-        change, threshold, signal = compare(rows, changes[case])
+        change, threshold, signal = compare(rows, changes[case], clock)
         print(f"| {case} | {change:+.1%} | {threshold:.1%} | {signal} |")
 
 
@@ -183,13 +185,14 @@ def main():
     display = commands.add_parser("report")
     display.add_argument("baseline", type=Path)
     display.add_argument("candidate", type=Path, nargs="?")
+    display.add_argument("--clock", choices=CLOCKS, default="cpu")
     args = parser.parse_args()
     if args.action == "run":
         if not 1 <= args.runs <= 20 or not 1 <= args.samples <= 100:
             parser.error("use 1–20 runs and 1–100 samples")
         run(args)
     else:
-        report(args.baseline, args.candidate)
+        report(args.baseline, args.candidate, args.clock)
 
 
 if __name__ == "__main__":

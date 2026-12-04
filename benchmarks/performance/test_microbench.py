@@ -5,7 +5,8 @@ from benchmarks.performance.microbench import compare, distribution
 
 def samples(*timings, units=384):
     return [
-        {"unit": "vectors", "units": units, "iterations": 2, "warmup": 3, "elapsed_ns": [ns * 2]}
+        {"unit": "vectors", "units": units, "iterations": 2, "warmup": 3,
+         "elapsed_ns": [ns * 4], "cpu_ns": [ns * 2]}
         for ns in timings
     ]
 
@@ -13,6 +14,7 @@ def samples(*timings, units=384):
 class ComparisonTests(unittest.TestCase):
     def test_batch_times_normalize_to_one_workload(self):
         self.assertEqual(distribution(samples(100, 120)), [100, 120])
+        self.assertEqual(distribution(samples(100, 120), "wall"), [200, 240])
 
     def test_repeated_samples_can_signal_a_real_difference(self):
         change, threshold, signal = compare(samples(100, 101, 102), samples(120, 121, 122))

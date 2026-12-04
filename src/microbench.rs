@@ -38,6 +38,7 @@ pub(crate) struct Measurement {
     iterations: usize,
     warmup: usize,
     elapsed_ns: Vec<u128>,
+    cpu_ns: Vec<u128>,
 }
 
 pub(crate) fn measure<T>(
@@ -59,14 +60,19 @@ pub(crate) fn measure_with<T, S>(
     mut operation: impl FnMut(&mut S) -> Result<T>,
 ) -> Result<Measurement> {
     let mut elapsed_ns = Vec::with_capacity(samples);
+    let mut cpu_ns = Vec::with_capacity(samples);
     for sample in 0..WARMUP + samples {
         let mut fixture = prepare();
+        let cpu_started = thread_cpu_ns()?;
         let started = Instant::now();
         for _ in 0..iterations {
             black_box(operation(&mut fixture)?);
         }
+        let elapsed = started.elapsed().as_nanos();
+        let cpu = thread_cpu_ns()? - cpu_started;
         if sample >= WARMUP {
-            elapsed_ns.push(started.elapsed().as_nanos());
+            elapsed_ns.push(elapsed);
+            cpu_ns.push(cpu);
         }
     }
     Ok(Measurement {
@@ -75,7 +81,22 @@ pub(crate) fn measure_with<T, S>(
         iterations,
         warmup: WARMUP,
         elapsed_ns,
+        cpu_ns,
     })
+}
+
+fn thread_cpu_ns() -> Result<u128> {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // The pointer is valid for one writable timespec for the duration of this call.
+    if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) } != 0 {
+        return Err(std::io::Error::last_os_error()).context("read benchmark thread clock");
+    }
+    let seconds = u128::try_from(time.tv_sec).context("negative CPU seconds")?;
+    let nanos = u128::try_from(time.tv_nsec).context("negative CPU nanoseconds")?;
+    Ok(seconds * 1_000_000_000 + nanos)
 }
 
 #[test]

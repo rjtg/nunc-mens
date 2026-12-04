@@ -12,7 +12,7 @@ The component suite supports comparisons before and after refactoring. It uses d
 | Result serialization | Use real attributed search hits with a reusable byte buffer to measure Serde JSON for five and 100 results. The [context benchmarks](BENCHMARK_QMD.md) and [scale profiles](BENCHMARK_SCALE.md) cover full output paths and transport. |
 | SQLite FTS, source filters, inference, index updates, and locks | Use the [scale matrix](BENCHMARK_SCALE.md), [watcher isolation](BENCHMARK_WATCHER.md), and [source publication trials](SOURCE_SYNC.md). These cases depend on query plans, model startup, or process contention. Add a smaller isolated case when a specific change needs it. |
 
-The suite uses a standard Rust test harness with one explicitly ignored test, so the benchmark can call internal code without exposing API or adding dependencies. Criterion would provide calibration, plotting, and richer comparison statistics. A small runner fits the current fixed workload list and matches the repository's existing JSONL measurement tooling.
+The suite uses a standard Rust test harness with one explicitly ignored test, so the benchmark can call internal code without exposing API or adding dependencies. Criterion would provide calibration, plotting, and richer comparison statistics. A small runner fits the current fixed workload list and matches the repository's existing JSONL measurement tooling. [Criterion](https://github.com/criterion-rs/criterion.rs)
 
 ## Run and compare
 
@@ -26,7 +26,7 @@ python3 -B -m benchmarks.performance.microbench report /tmp/nunc-before.jsonl /t
 
 Use clean checkouts containing the same benchmark protocol and compare on the same host, toolchain, CPU affinity, and release flags. Omit `--offline` if dependencies need to be fetched. Stop unrelated workloads for timed runs, and alternate the order of whole baseline and candidate runs when results are close. Use repeatable `--case` selections for a focused experiment.
 
-Each default case has three independent processes. Each process runs three warmup batches and 15 measured batches, with multiple operations in a batch for short workloads. Reported latencies are per operation, using raw batch time divided by the recorded iteration count. p95 and p99 use nearest rank. Throughput divides deterministic work units by median operation time. Linux peak RSS is per process and includes fixture setup and the Rust test runner. It is a memory footprint measure.
+Each default case has three independent processes. Each process runs three warmup batches and 15 measured batches, with multiple operations in a batch for short workloads. The default report uses thread CPU time for the single-threaded component. Use `report --clock wall` to see wall time including preemption. Reported latencies are per operation, using raw batch time divided by the recorded iteration count. p95 and p99 use nearest rank. Throughput divides deterministic work units by median operation time. Linux peak RSS is per process and includes fixture setup and the Rust test runner.
 
 The comparison requires at least two independent runs with matching case, configuration, and fixture shape. A change is a signal only when the median difference exceeds **both 5% and twice the larger run-to-run median spread** and all the independent medians move in the same direction. Inspect the raw tails and repeat a noisy comparison before changing code. Use integration profiles to judge how much a component delta affects the actual command.
 

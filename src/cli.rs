@@ -35,6 +35,9 @@ struct SyncSelection {
     /// Recover journal changes while preserving indexed sources.
     #[arg(long)]
     journal: bool,
+    /// Publish pending source changes queued by Git hooks.
+    #[arg(long)]
+    queued_git: bool,
     /// Publish exactly this registered source file. Repeat for more files.
     #[arg(long)]
     source_file: Vec<PathBuf>,
@@ -353,6 +356,19 @@ enum GitAction {
     Hook {
         #[command(subcommand)]
         command: HookAction,
+    },
+    /// Manage optional worktree-local source sync hooks.
+    SourceHook {
+        #[command(subcommand)]
+        command: HookAction,
+        /// Select a hook. Repeat to select multiple hooks. Defaults to all four.
+        #[arg(long, global = true)]
+        event: Vec<git::source_sync::Event>,
+    },
+    /// Queue a source sync from a Git hook without running inference.
+    EnqueueSourceSync {
+        event: git::source_sync::Event,
+        arguments: Vec<String>,
     },
 }
 
@@ -680,6 +696,8 @@ fn execute(action: Action, argv: &[OsString]) -> Result<ExitCode> {
             let report = if selection.journal {
                 let _session = profile::begin_sync(profile::SyncKind::Journal);
                 index.recover_journal(None)?
+            } else if selection.queued_git {
+                git::source_sync::publish(&repo, &SharedModel::default())?.unwrap_or_default()
             } else {
                 let scope = selection.resolve(&repo)?;
                 let _session = profile::begin_sync(profile::SyncKind::Source);
@@ -1601,6 +1619,26 @@ fn git_action(repo: &Repo, command: GitAction) -> Result<()> {
                 git::hook_status(repo, &path)?.name(),
                 path.display()
             );
+            return Ok(());
+        }
+        GitAction::SourceHook { command, event } => {
+            let install = match command {
+                HookAction::Install => Some(true),
+                HookAction::Uninstall => Some(false),
+                HookAction::Status => None,
+            };
+            for (event, status, path) in git::source_sync::hooks(repo, event, install)? {
+                println!(
+                    "{} source hook {} at {}",
+                    event.name(),
+                    status.name(),
+                    path.display()
+                );
+            }
+            return Ok(());
+        }
+        GitAction::EnqueueSourceSync { event, arguments } => {
+            git::source_sync::enqueue(repo, event, &arguments, io::stdin().lock())?;
             return Ok(());
         }
     };

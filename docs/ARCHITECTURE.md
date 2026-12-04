@@ -37,6 +37,8 @@ The watcher and the search worker share one mutex-protected ONNX session, keyed 
 
 Source observations are keyed by parent ID in an additive SQLite table. Source publication updates affected observations in its existing transaction. Full reindex can populate the table from the source manifest. Journal-only updates leave it alone. Hit freshness looks up one indexed observation per returned source path while the read lease is held, then releases the index lock before inspecting filesystem metadata through descriptor-relative opens. The index observation and hit always come from the same projection. Reports remain separate from context-budgeted hit bodies.
 
+Opt-in Git hooks enqueue bounded, validated revision requests under a short worktree-local lock. The atomic queue file stores a generation UUID. The watcher or `sync --queued-git` reads a snapshot and releases the queue before computing the path union and using normal scoped publication. A successful consumer removes only the generation it saw. Concurrent enqueues generate a new UUID and retain outstanding requests for an idempotent retry. Large or unavailable diffs fall back to registered-source reconciliation.
+
 ## SQLite and recovery
 
 Schema version 2 adds a parent table and replaces single-memory rows with chunk rows. The metadata table records repository identity, model revision and dimensions, strategy and snapshot digest. Chunk rows reference parents and hold byte and line provenance, hashes and 384 little-endian IEEE-754 f32 values. A version 1 database is rebuilt automatically by `reindex` from durable Markdown and sources. Model incompatibility requires a full rebuild. No migration rewrites entry files.

@@ -175,6 +175,16 @@ python3 -B -m benchmarks.performance.compare_hit_freshness \
   --nunc target/release/nunc --source-root /tmp --output /tmp/hit-freshness.jsonl
 ```
 
+Measure Git command time and queued publication independently with a prepared
+model and an optimized profiling binary. The runner checks that each generation
+was committed by the Git queue and became visible through the resident socket.
+
+```sh
+python3 -B -m benchmarks.performance.compare_git_source_sync \
+  --nunc target/release/nunc --model-cache "$NUNC_MODEL_CACHE_DIR" \
+  --output /tmp/git-source-sync.jsonl
+```
+
 This runner constructs its own Git repository and index with variable-length
 documents and records a no-change explicit reindex. It adds, updates, and
 deletes sources. The default experiment deliberately makes the writer wait

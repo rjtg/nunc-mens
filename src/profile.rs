@@ -31,6 +31,7 @@ pub(crate) enum SyncKind {
     Watch,
     Reindex,
     Source,
+    GitSource,
     Journal,
 }
 
@@ -240,6 +241,7 @@ mod enabled {
                 SyncKind::Watch => "watch",
                 SyncKind::Reindex => "reindex",
                 SyncKind::Source => "source",
+                SyncKind::GitSource => "git-source",
                 SyncKind::Journal => "journal",
             };
             let report = serde_json::json!({

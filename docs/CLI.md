@@ -78,6 +78,28 @@ The Git form compares the named commit to the current working tree, including st
 
 The command returns after the selected revision has been published, or reports an error if repeated concurrent changes prevent publication. Use `--json` for a report with `documents` (affected chunks), `embedded`, `reused`, and `deleted` counts. A no-change selection reports zero affected chunks. The command keeps registered source configuration intact. Use `nunc reindex` first if an older index lacks an input manifest or has pending semantic embeddings. Scoped publication can also initialize a partial index from a fresh repository.
 
+### Git source hooks
+
+```sh
+nunc git source-hook install --event post-commit
+nunc git source-hook status
+nunc sync --queued-git --json
+nunc git source-hook uninstall --event post-commit
+```
+
+Default `serve` and `watch` drain the worktree-local queue. Use `sync --queued-git` when running without a watcher. Hooks return after durably queueing Git revisions. The watcher combines pending requests and publishes them through the same scoped source sync used by the manual CLI. If inference or publication fails, the request remains pending. If a separate state directory is used for serving, select that directory for manual publication too.
+
+Without `--event`, hook management selects post-commit, post-merge, post-checkout and post-rewrite. Repeat `--event` to manage a subset. The installer honors worktree-local `core.hooksPath` and preserves existing hooks, including nunc's Git memory capture hook. To combine with an existing hook, invoke `nunc git enqueue-source-sync post-commit` before the hook exits. For other hooks pass the event name and the original arguments through to the command. Forward the original stdin mapping to post-rewrite, or preserve a copy if another chained command also consumes it.
+
+| Hook | Paths selected |
+| --- | --- |
+| post-commit | Compare the new commit to its first parent. For a root commit, include paths in the new tree. |
+| post-merge | Compare `ORIG_HEAD` to `HEAD`. A squash merge or missing prior revision requests all registered sources. |
+| post-checkout | Compare the old and new trees for a branch checkout. A path checkout, unchanged head, or missing destination requests all registered sources. An initial checkout with no previous commit uses the destination tree. |
+| post-rewrite | Combine tree differences from Git's old/new mappings during amend and rebase. |
+
+Rename comparisons include both paths. Publication reads the current worktree versions of selected files and reconciles deletions. Exact Git selections cover tracked tree differences, while an all-registered request can also discover eligible untracked files. Use the normal watcher or explicit sync for independent edits. If a queued revision disappears or the request exceeds the selection bound, nunc falls back to reconciling registered sources.
+
 ## Recover journal changes
 
 ```sh
@@ -152,7 +174,7 @@ All policies apply current archive and forget rules. With `off`, explanations re
 
 `--freshness hits` checks filesystem metadata once per distinct returned source path after ranking and context budgeting. JSON reports a `source_freshness` object keyed by each checked path. It contains `status`, plus `indexed_mtime`, `current_mtime` and `indexed_at` where available. Non-JSON formats report the same information on stderr. `indexed_at` records when the current content revision entered the index. The comparison uses the source metadata recorded at publication, including modification time, change time, size and file identity.
 
-The statuses are `unchanged_metadata`, `possibly_stale`, `missing`, and `unavailable`. Touching a file can produce `possibly_stale`. Matching metadata cannot prove identical contents. Legacy indexes may report `unavailable` until a reindex records the metadata. Symlinks and inaccessible paths report `unavailable`. Added files and files outside the returned set are not checked. A check reflects one observation and may race with later changes. This policy neither changes ranking nor publishes new index data. Pre-search reconciliation is available through the explicit sync command.
+The statuses are `unchanged_metadata`, `possibly_stale`, `missing`, and `unavailable`. Touching a file can produce `possibly_stale`. Matching metadata cannot prove identical contents. Legacy indexes may report `unavailable` until a reindex records the metadata. Symlinks and inaccessible paths report `unavailable`. The scope is limited to returned files. A check reflects one observation and may race with later changes. Automatic pre-search reconciliation as a separate strict policy remains optional future work. Use explicit `sync` to publish changes before a ranked query.
 
 Closing the connection cancels queued work and stops active work at search checkpoints. An ONNX operation, SQLite operation, or snapshot read in progress may finish before the next checkpoint. The endpoint shares the [read-after-write contract](#read-after-write-across-processes). Use a successful reindex when a caller needs the next query to consider a durable write.
 

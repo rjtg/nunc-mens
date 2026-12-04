@@ -369,3 +369,11 @@ The optimized watcherless CLI returned byte-identical search responses on unchan
 An isolated source edit left the published text searchable. `nunc search --freshness hits --mode keyword --json FreshnessMarker` returned the published revision and `possibly_stale` for its source path. An early integration test uncovered a chunk ID being used to retrieve parent metadata. After correcting that lookup, a development note recorded the decision, and the query `Why should source metadata lookup use the document identity rather than the passage identifier?` returned that note first with cosine similarity 0.8917.
 
 Tests cover source changes with an unchanged modification time, same-content touches, missing paths, inaccessible directories, symlink replacements, duplicate hit paths, a journal-only query and legacy index hydration. Real socket benchmarks paired 88 policy requests on two source filesystems. All pairs produced the same ranking and hit content. [Benchmark details](BENCHMARK_WATCHER.md#hit-only-metadata-checks)
+
+## Git-triggered source publication
+
+The Git integration tests installed source hooks in temporary repositories. Root-commit publication selected only the committed source. With the cache absent, Git succeeded and the failed sync kept the request queued. After restoring the model, `nunc sync --queued-git` published it. Further real Git operations verified a rename, deletion by amend, branch checkout, merge, and repeated empty sync. A concurrent enqueue test kept newer requests after an older generation completed. Hook management preserved both a third-party hook and the existing nunc capture hook.
+
+The profiling benchmark installed a real post-commit hook, edited a registered file in six separate commits, and observed all six revisions in socket searches. Git command time had a 14.0 ms median with the hook, while publication became visible a median 1.99 seconds after the commit. The profile attributed all six publications to the Git queue. [Benchmark details](BENCHMARK_WATCHER.md#git-triggered-publication)
+
+In the isolated development journal, `nunc log` saved the queue-generation decision. The paraphrased query `How can another commit arrive during indexing without losing its scheduled refresh?` retrieved it first with cosine similarity 0.8784.

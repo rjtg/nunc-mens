@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use uuid::Uuid;
 
+#[path = "git_source_sync.rs"]
+pub(crate) mod source_sync;
+
 const META_LIMIT: usize = 96 * 1024;
 const DIFF_LIMIT: usize = 256 * 1024;
 const HOOK_LIMIT: usize = 32 * 1024;
@@ -135,6 +138,10 @@ fn resolve(repo: &Repo, rev: &str) -> Result<String> {
 
 pub(crate) fn changed_worktree_paths(repo: &Repo, rev: &str) -> Result<Vec<PathBuf>> {
     let sha = resolve(repo, rev)?;
+    diff_paths(repo, &[&sha])
+}
+
+fn diff_paths(repo: &Repo, revisions: &[&str]) -> Result<Vec<PathBuf>> {
     let mut command = git(repo)?;
     command
         .args([
@@ -147,8 +154,12 @@ pub(crate) fn changed_worktree_paths(repo: &Repo, rev: &str) -> Result<Vec<PathB
             "--ignore-submodules=all",
             "-z",
         ])
-        .arg(sha)
+        .args(revisions)
         .arg("--");
+    read_paths(command)
+}
+
+fn read_paths(command: Command) -> Result<Vec<PathBuf>> {
     let (paths, clipped) = bounded(command, 16 * 1024 * 1024)?;
     ensure!(
         !clipped,
@@ -492,13 +503,13 @@ fn clean(text: &str, limit: usize) -> String {
 }
 
 pub(crate) fn hook_path(repo: &Repo) -> Result<PathBuf> {
+    named_hook_path(repo, "post-commit")
+}
+
+fn named_hook_path(repo: &Repo, name: &str) -> Result<PathBuf> {
     let mut cmd = git(repo)?;
-    cmd.args([
-        "rev-parse",
-        "--path-format=absolute",
-        "--git-path",
-        "hooks/post-commit",
-    ]);
+    cmd.args(["rev-parse", "--path-format=absolute", "--git-path"])
+        .arg(format!("hooks/{name}"));
     let (bytes, clipped) = bounded(cmd, HOOK_LIMIT)?;
     ensure!(!clipped, "Git hook path exceeds limit");
     let path = PathBuf::from(OsStr::from_bytes(
@@ -508,21 +519,29 @@ pub(crate) fn hook_path(repo: &Repo) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn hook_script(repo: &Repo) -> Result<Vec<u8>> {
+fn quoted_executable() -> Result<String> {
     let exe = std::env::current_exe()?;
     let exe = exe
         .to_str()
         .context("nunc executable path must be UTF-8 for the hook")?;
-    let quoted = format!("'{}'", exe.replace('\'', "'\\''"));
+    Ok(format!("'{}'", exe.replace('\'', "'\\''")))
+}
+
+fn hook_script(repo: &Repo) -> Result<Vec<u8>> {
+    let quoted = quoted_executable()?;
     let body = format!(
         "unset NUNC_REPO_ROOT\nif ! {quoted} git ingest HEAD >&2; then\n    printf '%s\\n' 'nunc post-commit capture failed; run nunc git sync to retry' >&2\nfi\nexit 0\n"
     );
+    Ok(managed_script(repo, "post-commit", &body))
+}
+
+fn managed_script(repo: &Repo, label: &str, body: &str) -> Vec<u8> {
     let digest = crate::repo::hash(body.as_bytes());
-    Ok(format!(
-        "#!/bin/sh\n# nunc-mens post-commit {} {digest}\n{body}",
+    format!(
+        "#!/bin/sh\n# nunc-mens {label} {} {digest}\n{body}",
         repo.id
     )
-    .into_bytes())
+    .into_bytes()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -543,10 +562,14 @@ impl Hook {
 }
 
 pub(crate) fn hook_status(repo: &Repo, path: &Path) -> Result<Hook> {
+    managed_hook_status(repo, path, "post-commit")
+}
+
+fn managed_hook_status(repo: &Repo, path: &Path, label: &str) -> Result<Hook> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Hook::Absent),
-        Err(error) => return Err(error).context("inspect post-commit hook"),
+        Err(error) => return Err(error).with_context(|| format!("inspect {}", path.display())),
     };
     if !meta.is_file() || meta.len() > HOOK_LIMIT as u64 {
         return Ok(Hook::Existing);
@@ -556,7 +579,7 @@ pub(crate) fn hook_status(repo: &Repo, path: &Path) -> Result<Hook> {
     let Some(newline) = bytes.iter().position(|byte| *byte == b'\n') else {
         return Ok(Hook::Existing);
     };
-    let prefix = format!("# nunc-mens post-commit {} ", repo.id);
+    let prefix = format!("# nunc-mens {label} {} ", repo.id);
     let digest = crate::repo::hash(&bytes[newline + 1..]);
     let header = format!("{prefix}{digest}");
     Ok(if header.as_bytes() == &bytes[..newline] {
@@ -568,19 +591,8 @@ pub(crate) fn hook_status(repo: &Repo, path: &Path) -> Result<Hook> {
 
 pub(crate) fn change_hook(repo: &Repo, install: bool) -> Result<PathBuf> {
     let path = hook_path(repo)?;
-    let parent = path.parent().context("missing Git hook directory")?;
     let _guard = Guard::acquire(repo, true)?;
-    ensure!(
-        parent.exists(),
-        "create the Git hook directory {} or configure a repository-local core.hooksPath first",
-        parent.display()
-    );
-    let actual = parent.canonicalize()?;
-    ensure!(
-        actual.starts_with(&repo.root),
-        "shared hook location {}; configure custom chaining with nunc git ingest HEAD",
-        actual.display()
-    );
+    let parent = local_hook_parent(repo, &path)?;
     match (install, hook_status(repo, &path)?) {
         (_, Hook::Existing) => bail!(
             "preserving existing hook at {}; add nunc git ingest HEAD to it explicitly",
@@ -594,4 +606,20 @@ pub(crate) fn change_hook(repo: &Repo, install: bool) -> Result<PathBuf> {
         _ => (),
     }
     Ok(path)
+}
+
+fn local_hook_parent<'a>(repo: &Repo, path: &'a Path) -> Result<&'a Path> {
+    let parent = path.parent().context("missing Git hook directory")?;
+    ensure!(
+        parent.exists(),
+        "create the Git hook directory {} or configure a repository-local core.hooksPath first",
+        parent.display()
+    );
+    let actual = parent.canonicalize()?;
+    ensure!(
+        actual.starts_with(&repo.root),
+        "shared hook location {}. Chain the desired nunc command explicitly",
+        actual.display()
+    );
+    Ok(parent)
 }

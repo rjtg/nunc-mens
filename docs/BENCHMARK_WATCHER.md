@@ -95,6 +95,10 @@ The watcherless socket served a 1,000-file keyword fixture. Each result came fro
 
 The client figure includes database lookups, formatting and socket transfer. The profiled freshness stage covers the filesystem checks after releasing the index read lock and the assembly of the report. The fixture and operating-system caches were warm. [Raw measurements](../benchmarks/performance/results/hit-freshness-linux-x86_64.jsonl.gz)
 
+### Git-triggered publication
+
+The resident watcher published six consecutive changes to one registered file through the post-commit queue. Median Git time was 14.0 ms with the hook and 4.7 ms for a control commit without hooks. All six changes became visible through the search socket. Median visibility lag after Git returned was 1.99 seconds. The first request took 3.89 seconds with a cold model. Median scoped preparation, embedding, and SQLite commit times were 1.90 ms, 8.73 ms, and 0.07 ms. The two-second watcher poll and client polling are included in visibility lag. This trial measures one small source file on the local filesystem. [Raw measurements](../benchmarks/performance/results/git-source-sync-linux-x86_64.jsonl.gz)
+
 ## Batch update with queued readers
 
 A separate fixture held 419 chunks from source files with 1–16 headings. The batch changed one file, added one, and deleted one. Unchanged explicit reindex held the ledger for 4.26 ms, embedded nothing, and took 1.96 seconds overall. The changed reindex embedded two chunks and deleted two. In the deliberate overlap trial, the harness held a shared index lock until four socket clients were queued behind the reindex's exclusive ledger lock.

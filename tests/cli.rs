@@ -2405,6 +2405,125 @@ fn hit_freshness_is_bounded_and_preserves_search_results() -> Result<()> {
 }
 
 #[test]
+fn source_hooks_preserve_capture_and_third_party_hooks() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let hooks = fixture.repo.join("hooks");
+    fs::create_dir(&hooks)?;
+    fixture.git(&["config", "core.hooksPath", "hooks"])?;
+    fixture.run(&["git", "hook", "install"])?;
+    let capture = fs::read(hooks.join("post-commit"))?;
+    let third_party = b"#!/bin/sh\nexit 0\n";
+    fs::write(hooks.join("post-merge"), third_party)?;
+    let install = fixture.nunc(&["git", "source-hook", "install"]).output()?;
+    assert!(!install.status.success());
+    assert!(!hooks.join("post-checkout").exists());
+    assert_eq!(fs::read(hooks.join("post-commit"))?, capture);
+    assert_eq!(fs::read(hooks.join("post-merge"))?, third_party);
+
+    fixture.run(&["git", "source-hook", "install", "--event", "post-rewrite"])?;
+    fixture.run(&["git", "source-hook", "install", "--event", "post-rewrite"])?;
+    let installed = fixture.run(&["git", "source-hook", "status"])?;
+    assert!(String::from_utf8(installed.stdout)?.contains("post-rewrite source hook installed"));
+    fixture.run(&["git", "source-hook", "uninstall", "--event", "post-rewrite"])?;
+    assert!(!hooks.join("post-rewrite").exists());
+    assert_eq!(fs::read(hooks.join("post-commit"))?, capture);
+    assert_eq!(fs::read(hooks.join("post-merge"))?, third_party);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the explicitly prepared ONNX model cache"]
+fn git_source_queue_publishes_root_checkout_merge_amend_and_renames() -> Result<()> {
+    let mut fixture = Fixture::new()?;
+    let docs = fixture.repo.join("docs");
+    fs::create_dir(&docs)?;
+    fs::write(docs.join("a.md"), "RootProbe committed source")?;
+    fs::write(
+        docs.join("untracked.md"),
+        "UntrackedProbe remains outside the root commit",
+    )?;
+    fixture.run(&["init", "--source", "docs"])?;
+    fixture.run(&["git", "source-hook", "install"])?;
+    fixture.git(&["add", "docs/a.md"])?;
+    let receipt = fixture.git(&["commit", "-m", "Root source"])?;
+    assert!(!String::from_utf8(receipt.stderr)?.contains("could not be queued"));
+    let queue = fixture.local().join("search-runtime/source-sync.json");
+    assert!(queue.is_file());
+    assert!(
+        !fixture
+            .nunc(&["sync", "--queued-git"])
+            .output()?
+            .status
+            .success()
+    );
+    assert!(queue.is_file());
+
+    fixture.cache = real_model_cache()?;
+    let search = |marker: &str| -> Result<Vec<String>> {
+        let report = fixture.json(&[
+            "search",
+            "--mode",
+            "keyword",
+            "--freshness",
+            "off",
+            "--json",
+            marker,
+        ])?;
+        report["results"]
+            .as_array()
+            .context("missing hits")?
+            .iter()
+            .map(|hit| {
+                hit["path"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .context("missing path")
+            })
+            .collect()
+    };
+    let sync = || -> Result<Value> {
+        let report = fixture.json(&["sync", "--queued-git", "--json"])?;
+        assert!(!queue.exists());
+        Ok(report)
+    };
+    assert_eq!(sync()?["embedded"], 1);
+    assert_eq!(search("RootProbe")?, ["docs/a.md"]);
+    assert!(search("UntrackedProbe")?.is_empty());
+    assert_eq!(sync()?["documents"], 0);
+    fs::remove_file(docs.join("untracked.md"))?;
+
+    let branch = String::from_utf8(fixture.git(&["branch", "--show-current"])?.stdout)?;
+    let branch = branch.trim();
+    fixture.git(&["switch", "-c", "source-change"])?;
+    fixture.git(&["mv", "docs/a.md", "docs/renamed.md"])?;
+    fs::write(docs.join("extra.md"), "AmendProbe former commit")?;
+    fixture.git(&["add", "docs/extra.md"])?;
+    fixture.git(&["commit", "-m", "Rename and extend sources"])?;
+    sync()?;
+    assert_eq!(search("RootProbe")?, ["docs/renamed.md"]);
+    assert_eq!(search("AmendProbe")?, ["docs/extra.md"]);
+
+    fixture.git(&["rm", "docs/extra.md"])?;
+    fixture.git(&["commit", "--amend", "--no-edit"])?;
+    sync()?;
+    assert!(search("AmendProbe")?.is_empty());
+    fixture.git(&["switch", branch])?;
+    sync()?;
+    assert_eq!(search("RootProbe")?, ["docs/a.md"]);
+    fixture.run(&["git", "source-hook", "uninstall", "--event", "post-commit"])?;
+    fixture.git(&[
+        "merge",
+        "--no-ff",
+        "source-change",
+        "-m",
+        "Merge source branch",
+    ])?;
+    sync()?;
+    assert_eq!(search("RootProbe")?, ["docs/renamed.md"]);
+    Ok(())
+}
+
+#[test]
 fn socket_search_freshness_uses_published_snapshot_by_default() -> Result<()> {
     let fixture = Fixture::new()?;
     let source = fixture.repo.join("reference.md");

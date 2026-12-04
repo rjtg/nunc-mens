@@ -150,6 +150,7 @@ fn watch(repo: &Repo, model: &SharedModel, scope: Scope<'_>, mut wait: impl FnMu
     };
     let mut journal_error = None;
     let mut source_error = None;
+    let mut git_source_error = None;
     let mut cache = ReadCache::default();
     let mut schedule = Schedule::default();
     loop {
@@ -159,6 +160,13 @@ fn watch(repo: &Repo, model: &SharedModel, scope: Scope<'_>, mut wait: impl FnMu
                 "journal",
                 &mut journal_error,
                 Index::for_repo(repo).and_then(|index| index.recover_journal(Some(model))),
+            );
+        }
+        if matches!(scope, Scope::All) {
+            report(
+                "Git source queue",
+                &mut git_source_error,
+                crate::git::source_sync::publish(repo, model).map(Option::unwrap_or_default),
             );
         }
         if let Some(selection) = &source_scope {

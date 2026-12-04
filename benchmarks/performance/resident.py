@@ -73,25 +73,27 @@ def cpu_seconds(pid):
 
 
 @contextmanager
-def resident(nunc, repo, env, serve_args=()):
-    socket = repo / ".nunc/search-runtime/search.sock"
-    if socket.exists() or socket.is_symlink():
-        raise ValueError("use an isolated repository with no existing search socket")
+def resident(nunc, repo, env, serve_args=(), *, search_socket=True):
+    endpoint = repo / (".nunc/search-runtime/search.sock" if search_socket else ".nunc/session.json")
+    if endpoint.exists() or endpoint.is_symlink():
+        raise ValueError("use an isolated repository with no existing server endpoint")
+    flags = ("--search-socket",) if search_socket else ()
+    ready = published if search_socket else Path.is_file
     with tempfile.TemporaryFile() as diagnostics:
         started = time.perf_counter()
         with subprocess.Popen(
-            [nunc, "serve", "--search-socket", *serve_args], cwd=repo, env=env,
+            [nunc, "serve", *flags, *serve_args], cwd=repo, env=env,
             stdout=subprocess.DEVNULL, stderr=diagnostics, stdin=subprocess.DEVNULL,
         ) as process:
             try:
-                while not published(socket):
+                while not ready(endpoint):
                     if process.poll() is not None:
                         diagnostics.seek(0)
                         raise RuntimeError(
-                            f"could not start search socket: {diagnostics.read().decode(errors='replace')}"
+                            f"could not start server: {diagnostics.read().decode(errors='replace')}"
                         )
                     if time.perf_counter() - started >= 10:
-                        raise RuntimeError("timed out waiting for socket publication")
+                        raise RuntimeError("timed out waiting for server publication")
                     time.sleep(.01)
                 server = ServerRun(time.perf_counter() - started)
                 yield server
@@ -105,7 +107,7 @@ def resident(nunc, repo, env, serve_args=()):
                     process.kill()
                     process.wait()
                     raise
-        if process.returncode != 0 or socket.exists():
+        if process.returncode != 0 or endpoint.exists():
             raise RuntimeError("server did not shut down cleanly")
         diagnostics.seek(0)
         server.lines = list(diagnostics)

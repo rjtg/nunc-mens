@@ -258,3 +258,42 @@ The runner validates chunk count, each returned source generation and the final
 published revision. Its records include client latency, source publication
 counts, edit-to-search times, and lock stages. Journal profiles use a separate
 kind from the source watcher profiles.
+
+Use the published-snapshot policy to isolate publication cost from a full
+filesystem check. Repeat `--chunks` and `--pattern` to reuse a fixture across
+trials at each scale. The `explicit` pattern runs a scoped sync against a
+server started with `--no-watcher`. The `fanout` case edits six small files
+per batch, and `large` adds a 96 KiB companion file to the edited source.
+The `responsive` and `economy` tuning presets require a profiling build.
+Use `--repeat 2` to run a second pass in reverse tuning order.
+
+```sh
+python3 -B -m benchmarks.performance.compare_churn \
+  --nunc target/release/nunc --model-cache "$NUNC_MODEL_CACHE_DIR" \
+  --freshness published --pattern bursts --pattern continuous --pattern explicit \
+  --chunks 1000 --chunks 10000 --chunks 50000 --chunks 100000 \
+  --output "$scratch/publication-matrix.jsonl"
+```
+
+Use `--transport standalone` to run direct CLI queries alongside a foreground
+watcher. Standalone query profiles are attached to each request. Resident
+query profiles appear in server service order.
+
+The threshold comparison used one trial per policy and workload.
+
+```sh
+python3 -B -m benchmarks.performance.compare_churn \
+  --nunc target/release/nunc --model-cache "$NUNC_MODEL_CACHE_DIR" \
+  --transport standalone --freshness published --chunks 1000 \
+  --pattern explicit --pattern fanout --pattern large --pattern sustained \
+  --tuning default --tuning responsive --tuning economy \
+  --output "$scratch/thresholds.jsonl"
+```
+
+Render client percentiles, final visibility lag, embedding counts, and
+reader and publisher lock timings from raw churn records. Publisher index
+timings include the shared baseline reads as well as the publication lease.
+
+```sh
+python3 -B -m benchmarks.performance.summarize_churn "$scratch/publication-matrix.jsonl"
+```

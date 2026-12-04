@@ -377,3 +377,9 @@ The Git integration tests installed source hooks in temporary repositories. Root
 The profiling benchmark installed a real post-commit hook, edited a registered file in six separate commits, and observed all six revisions in socket searches. Git command time had a 14.0 ms median with the hook, while publication became visible a median 1.99 seconds after the commit. The profile attributed all six publications to the Git queue. [Benchmark details](BENCHMARK_WATCHER.md#git-triggered-publication)
 
 In the isolated development journal, `nunc log` saved the queue-generation decision. The paraphrased query `How can another commit arrive during indexing without losing its scheduled refresh?` retrieved it first with cosine similarity 0.8784.
+
+## Watcher threshold and scale trials
+
+The threshold comparison completed nine watcher trials and one explicit control on the 1,000-chunk fixture. The separate scale matrix completed 12 trials and 4,036 queries across 1,000 to 100,000 chunks. The socket bind was denied in the benchmark environment, so four standalone clients queried the same published projection while the foreground watcher ran. Every trial returned the final revision. The raw traces record overlapping reads, lock timings, and actual embedding counts. [Publication workload matrix](SOURCE_SYNC.md#publication-workload-matrix)
+
+In the isolated development journal, `nunc log` saved the decision to keep the scheduler defaults. A query about debounce and batching ranked that note second at cosine similarity 0.8465. The more specific paraphrase `Which watcher timing avoided computing duplicate vectors when one source was being edited repeatedly?` ranked the same note first at 0.8232.

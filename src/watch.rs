@@ -107,8 +107,55 @@ const MAX_DELAY: Duration = Duration::from_secs(6);
 const BATCH_FILES: usize = 8;
 const BATCH_BYTES: u64 = 128 * 1024;
 
+struct Thresholds {
+    quiet: Duration,
+    max_delay: Duration,
+    files: usize,
+    bytes: u64,
+}
+
+impl Default for Thresholds {
+    fn default() -> Self {
+        Self {
+            quiet: QUIET,
+            max_delay: MAX_DELAY,
+            files: BATCH_FILES,
+            bytes: BATCH_BYTES,
+        }
+    }
+}
+
+impl Thresholds {
+    fn selected() -> Self {
+        #[cfg(feature = "search-profile")]
+        match std::env::var("NUNC_PROFILE_WATCH_TUNING").as_deref() {
+            Ok("responsive") => {
+                return Self {
+                    quiet: Duration::from_secs(2),
+                    max_delay: Duration::from_secs(4),
+                    files: 4,
+                    bytes: 64 * 1024,
+                };
+            }
+            Ok("economy") => {
+                return Self {
+                    quiet: Duration::from_secs(4),
+                    max_delay: Duration::from_secs(8),
+                    files: 16,
+                    bytes: 256 * 1024,
+                };
+            }
+            _ => {}
+        }
+        Self::default()
+    }
+}
+
 #[derive(Default)]
-struct Schedule(Option<Batch>);
+struct Schedule {
+    batch: Option<Batch>,
+    thresholds: Thresholds,
+}
 
 struct Batch {
     changes: SourceChanges,
@@ -119,10 +166,10 @@ struct Batch {
 impl Schedule {
     fn ready(&mut self, now: Instant, changes: SourceChanges) -> bool {
         if changes.files == 0 {
-            self.0 = None;
+            self.published();
             return false;
         }
-        let batch = self.0.get_or_insert_with(|| Batch {
+        let batch = self.batch.get_or_insert_with(|| Batch {
             changes: changes.clone(),
             first: now,
             last: now,
@@ -131,14 +178,14 @@ impl Schedule {
             batch.changes = changes;
             batch.last = now;
         }
-        batch.changes.files >= BATCH_FILES
-            || batch.changes.bytes >= BATCH_BYTES
-            || now.duration_since(batch.last) >= QUIET
-            || now.duration_since(batch.first) >= MAX_DELAY
+        batch.changes.files >= self.thresholds.files
+            || batch.changes.bytes >= self.thresholds.bytes
+            || now.duration_since(batch.last) >= self.thresholds.quiet
+            || now.duration_since(batch.first) >= self.thresholds.max_delay
     }
 
     fn published(&mut self) {
-        self.0 = None;
+        self.batch = None;
     }
 }
 
@@ -152,7 +199,10 @@ fn watch(repo: &Repo, model: &SharedModel, scope: Scope<'_>, mut wait: impl FnMu
     let mut source_error = None;
     let mut git_source_error = None;
     let mut cache = ReadCache::default();
-    let mut schedule = Schedule::default();
+    let mut schedule = Schedule {
+        batch: None,
+        thresholds: Thresholds::selected(),
+    };
     loop {
         if !matches!(scope, Scope::Source(_)) {
             let _session = profile::begin_sync(SyncKind::Journal);

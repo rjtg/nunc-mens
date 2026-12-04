@@ -12,7 +12,7 @@ cargo install --git https://github.com/rjtg/nunc-mens --locked
 
 Both commands install the `nunc` executable. From a local checkout, use `cargo install --path . --locked`.
 
-[0.3.3 release notes](docs/RELEASE_0_3_3.md)
+[0.3.4 release notes](docs/RELEASE_0_3_4.md)
 
 ```sh
 nunc init --source docs --source src

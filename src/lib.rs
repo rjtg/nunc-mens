@@ -14,6 +14,8 @@ mod fs;
 mod git;
 mod index;
 mod ledger;
+#[cfg(test)]
+mod microbench;
 mod model;
 mod profile;
 mod protocol;

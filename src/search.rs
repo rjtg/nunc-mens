@@ -20,6 +20,8 @@ mod example;
 mod fusion;
 mod hit_freshness;
 pub(crate) mod markdown;
+#[cfg(test)]
+pub(crate) mod microbench;
 mod pipeline;
 pub(crate) use budget::{Encoding as BudgetEncoding, Usage as BudgetUsage};
 

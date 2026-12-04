@@ -297,3 +297,10 @@ timings include the shared baseline reads as well as the publication lease.
 ```sh
 python3 -B -m benchmarks.performance.summarize_churn "$scratch/publication-matrix.jsonl"
 ```
+
+## Component benchmarks
+
+The model-free Rust suite measures scoring, BLOB decoding, hashing, structural
+layout, ranking and serialization separately from CLI startup and SQLite.
+Run `python3 -B -m benchmarks.performance.microbench --help` for the runner.
+[Coverage, baseline and comparison procedure](../../docs/BENCHMARK_COMPONENTS.md)

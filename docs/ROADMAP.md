@@ -12,6 +12,8 @@ The 0.2.0 release provides worktree-local Markdown capture, FIFO writing with an
 
 ## Implementation order
 
+When work starts on a GitHub issue, set its native issue status to **In progress** so it appears in the `category:started` view.
+
 | Milestone | Scope and dependency order | Priority |
 | --- | --- | --- |
 | Trustworthy local storage | #10 deep diagnostics and repair and #21 reversible archive are complete. #37 has standalone and socket consistency checks, including visibility after a warmed embedding lookup. #39 completed the foreground watcher and scoped reconciliation on the shared index path, building on #25 and #32. | Critical path |

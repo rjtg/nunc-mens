@@ -2,6 +2,8 @@
 
 ## Current capabilities
 
+[Version 0.3.5](RELEASE_0_3_5.md) establishes model-free component performance baselines for refactoring.
+
 [Version 0.3.4](RELEASE_0_3_4.md) validates the source-sync lifecycle and scheduler thresholds across benchmark workloads.
 
 [Version 0.3.3](RELEASE_0_3_3.md) adds hit-only freshness and optional Git source sync triggers.
@@ -38,7 +40,7 @@ The [#8 report](BENCHMARK_QMD.md) covers 306 measured queries over 16 documents 
 | [#46](https://github.com/rjtg/nunc-mens/issues/46) | Evaluate hierarchical shards against existing scoped SQLite reconciliation and exact scoring. Establish a measurable benefit and a rebuild strategy before considering implementation. |
 | [#50](https://github.com/rjtg/nunc-mens/issues/50) | Record explicit co-usage groups as durable observations and rebuild indexed memberships and frequencies. Reuse chunk identity and visibility rules, then measure bounded opt-in Jaccard expansion. This can advance independently of retrieval feedback and external-source scheduling. |
 | [#51](https://github.com/rjtg/nunc-mens/issues/51) | Design longitudinal agent tasks and independent grading before collecting experimental results. Standard navigation and hybrid retrieval can establish controls before #50 supplies the correlation arm. |
-| [#52](https://github.com/rjtg/nunc-mens/issues/52), [#53](https://github.com/rjtg/nunc-mens/issues/53) | Establish component baselines and noise thresholds, then use measured hot paths and characterization tests to prioritize refactoring proposals. |
+| [#52](https://github.com/rjtg/nunc-mens/issues/52), [#53](https://github.com/rjtg/nunc-mens/issues/53) | The [component baseline](BENCHMARK_COMPONENTS.md) establishes workload and noise controls. Use the measured hot paths and characterization tests to prioritize refactoring proposals. |
 | [#54](https://github.com/rjtg/nunc-mens/issues/54) | Add read-only pair selection and unified diff preview to duplicate review. Reuse the CLI diff renderer and existing review state. This can advance independently of the refactoring assessment. |
 
 ## Audit notes and risks

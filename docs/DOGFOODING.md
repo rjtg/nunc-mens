@@ -383,3 +383,9 @@ In the isolated development journal, `nunc log` saved the queue-generation decis
 The threshold comparison completed nine watcher trials and one explicit control on the 1,000-chunk fixture. The separate scale matrix completed 12 trials and 4,036 queries across 1,000 to 100,000 chunks. The socket bind was denied in the benchmark environment, so four standalone clients queried the same published projection while the foreground watcher ran. Every trial returned the final revision. The raw traces record overlapping reads, lock timings, and actual embedding counts. [Publication workload matrix](SOURCE_SYNC.md#publication-workload-matrix)
 
 In the isolated development journal, `nunc log` saved the decision to keep the scheduler defaults. A query about debounce and batching ranked that note second at cosine similarity 0.8465. The more specific paraphrase `Which watcher timing avoided computing duplicate vectors when one source was being edited repeatedly?` ranked the same note first at 0.8232.
+
+## Component measurement
+
+The optimized runner exercised 14 components. The same-binary control produced apparent wall-time changes in its first pass, which prompted recording thread CPU time as a second clock. The final control retained both clocks and classified every case as inconclusive. The [baseline](BENCHMARK_COMPONENTS.md#measured-baseline) reports which workloads need a quieter environment for small comparisons.
+
+In the isolated journal, `nunc log` saved the decision to measure both clocks. `nunc search --freshness off --explain --json 'How can we tell whether an apparent Rust performance gain is caused by measurement jitter?'` returned that note second with cosine similarity 0.8367. Two visible issue-tracking instructions were also captured verbatim in that local journal.

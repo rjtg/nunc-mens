@@ -102,11 +102,14 @@ fn thread_cpu_ns() -> Result<u128> {
 #[test]
 #[ignore = "release performance harness"]
 fn sample() -> Result<()> {
+    let Some(case) = std::env::var_os("NUNC_MICRO_CASE") else {
+        return Ok(());
+    };
     ensure!(
         !cfg!(debug_assertions),
         "use a release build for benchmarks"
     );
-    let case = std::env::var("NUNC_MICRO_CASE").context("select a benchmark case")?;
+    let case = case.to_str().context("benchmark case must be UTF-8")?;
     if case == "list" {
         let names: Vec<_> = CASES.iter().map(|(name, _)| *name).collect();
         println!("{RECORD_PREFIX}{}", serde_json::to_string(&names)?);

@@ -389,3 +389,9 @@ In the isolated development journal, `nunc log` saved the decision to keep the s
 The optimized runner exercised 14 components. The same-binary control produced apparent wall-time changes in its first pass, which prompted recording thread CPU time as a second clock. The final control retained both clocks and classified every case as inconclusive. The [baseline](BENCHMARK_COMPONENTS.md#measured-baseline) reports which workloads need a quieter environment for small comparisons.
 
 In the isolated journal, `nunc log` saved the decision to measure both clocks. `nunc search --freshness off --explain --json 'How can we tell whether an apparent Rust performance gain is caused by measurement jitter?'` returned that note second with cosine similarity 0.8367. Two visible issue-tracking instructions were also captured verbatim in that local journal.
+
+## Structural assessment
+
+`nunc write --meta topic=refactoring` saved the decision to isolate candidate selection before adding co-usage retrieval. `nunc search --freshness off --explain --json --filter topic=refactoring 'Which search responsibilities should be isolated before introducing correlation-based retrieval?'` returned that note first with cosine similarity 0.8222.
+
+The assessment added three characterization tests. They compare scoped SQLite publication with rebuilding the same durable inputs, exercise tied ranking in both scan orders, and verify that a socket query records one sanitized feedback run while preserving stdout. [Refactoring assessment](REFACTORING_PLAN.md)

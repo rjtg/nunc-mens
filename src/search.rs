@@ -960,6 +960,53 @@ mod tests {
     }
 
     #[test]
+    fn shortlist_is_stable_across_scan_order_with_ties_and_repeated_parents() {
+        let shortlist = |rows: [(&str, &str, f64); 5]| {
+            let mut best = Vec::new();
+            for (parent, chunk, score) in rows {
+                let key = RankKey {
+                    parent,
+                    chunk,
+                    timestamp: None,
+                    score,
+                };
+                if let Some(position) = rank_position(&mut best, key, 2, Sort::Semantic, true) {
+                    insert_ranked(
+                        &mut best,
+                        position,
+                        Candidate {
+                            parent: parent.into(),
+                            chunk: chunk.into(),
+                            timestamp: None,
+                            visibility: None,
+                            score,
+                            similarity: Some(score),
+                            bm25: None,
+                            exact_match: None,
+                            boost: 0.0,
+                            fusion: None,
+                        },
+                        2,
+                    );
+                }
+            }
+            best.into_iter()
+                .map(|candidate| candidate.chunk)
+                .collect::<Vec<_>>()
+        };
+        let mut rows = [
+            ("parent-a", "z-low", 0.3),
+            ("parent-b", "b", 0.8),
+            ("parent-a", "a", 0.8),
+            ("parent-c", "c", 0.8),
+            ("parent-a", "a-alternative", 0.8),
+        ];
+        assert_eq!(shortlist(rows), ["a", "b"]);
+        rows.reverse();
+        assert_eq!(shortlist(rows), ["a", "b"]);
+    }
+
+    #[test]
     fn ranking_uses_original_dates_and_exponential_decay() -> Result<()> {
         let now = parse_timestamp("2026-06-01T12:15:00+02:00").context("invalid fixture date")?;
         let old = parse_timestamp("2026-03-03T10:15:00Z").context("invalid fixture date")?;

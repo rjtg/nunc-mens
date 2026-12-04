@@ -2,6 +2,8 @@
 
 ## Current capabilities
 
+[Version 0.3.6](RELEASE_0_3_6.md) records the structural assessment and adds characterization tests for ranking, publication, and socket feedback.
+
 [Version 0.3.5](RELEASE_0_3_5.md) establishes model-free component performance baselines for refactoring.
 
 [Version 0.3.4](RELEASE_0_3_4.md) validates the source-sync lifecycle and scheduler thresholds across benchmark workloads.
@@ -38,10 +40,11 @@ The [#8 report](BENCHMARK_QMD.md) covers 306 measured queries over 16 documents 
 | [#48](https://github.com/rjtg/nunc-mens/issues/48) | The [measurements](BENCHMARK_WATCHER.md) cover 1,000–100,000 chunks, the entry-only control, exact-file tails, coordinated concurrent updates, sustained edits and recovery. Use the same trials for #47's short-lock prototype. |
 | [#45](https://github.com/rjtg/nunc-mens/issues/45), [#47](https://github.com/rjtg/nunc-mens/issues/47), [#49](https://github.com/rjtg/nunc-mens/issues/49) | [Staged publication](SOURCE_SYNC.md) supports manual scopes, immediate journal capture, independent recovery passes, adaptive source submission, and published-snapshot resident search. #45 delivered opt-in watcherless operation and a published revision marker. #49 delivered optional hit freshness and Git hook triggers. #47 measured threshold trade-offs and the publication matrix. |
 | [#46](https://github.com/rjtg/nunc-mens/issues/46) | Evaluate hierarchical shards against existing scoped SQLite reconciliation and exact scoring. Establish a measurable benefit and a rebuild strategy before considering implementation. |
-| [#50](https://github.com/rjtg/nunc-mens/issues/50) | Record explicit co-usage groups as durable observations and rebuild indexed memberships and frequencies. Reuse chunk identity and visibility rules, then measure bounded opt-in Jaccard expansion. This can advance independently of retrieval feedback and external-source scheduling. |
+| [#50](https://github.com/rjtg/nunc-mens/issues/50) | Record explicit co-usage groups as durable observations and rebuild indexed memberships and frequencies. Reuse chunk identity and visibility rules. Use the #55 shortlist boundary for bounded Jaccard expansion and its evaluation. |
 | [#51](https://github.com/rjtg/nunc-mens/issues/51) | Design longitudinal agent tasks and independent grading before collecting experimental results. Standard navigation and hybrid retrieval can establish controls before #50 supplies the correlation arm. |
-| [#52](https://github.com/rjtg/nunc-mens/issues/52), [#53](https://github.com/rjtg/nunc-mens/issues/53) | The [component baseline](BENCHMARK_COMPONENTS.md) establishes workload and noise controls. Use the measured hot paths and characterization tests to prioritize refactoring proposals. |
+| [#52](https://github.com/rjtg/nunc-mens/issues/52), [#53](https://github.com/rjtg/nunc-mens/issues/53) | The [component baseline](BENCHMARK_COMPONENTS.md) provides workload and noise controls. The [assessment](REFACTORING_PLAN.md) defines three scoped follow-ups and their characterization tests. |
 | [#54](https://github.com/rjtg/nunc-mens/issues/54) | Add read-only pair selection and unified diff preview to duplicate review. Reuse the CLI diff renderer and existing review state. This can advance independently of the refactoring assessment. |
+| [#55](https://github.com/rjtg/nunc-mens/issues/55), [#56](https://github.com/rjtg/nunc-mens/issues/56), [#57](https://github.com/rjtg/nunc-mens/issues/57) | Extract ranked candidate collection before #50 and #57. Projection write consolidation in #56 can advance independently with the existing sync benchmarks. The validated search boundary in #57 prepares the adapter under #12. |
 
 ## Audit notes and risks
 

@@ -2657,6 +2657,53 @@ fn socket_without_watcher_waits_for_explicit_source_publication() -> Result<()> 
 }
 
 #[test]
+fn socket_feedback_records_one_run_and_preserves_search_stdout() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let id = fixture.log_id("TransportGuard private fixture body")?;
+    fixture.run(&["reindex", "--keyword-only"])?;
+    let mut server = Server::start(&fixture, &["--search-socket", "--no-watcher"])?;
+    let args = [
+        "search",
+        "--mode",
+        "keyword",
+        "--freshness",
+        "off",
+        "--json",
+        "TransportGuard",
+    ];
+    let ordinary = fixture.run(&args)?;
+    let recorded = fixture.run(
+        &[
+            args.as_slice(),
+            &[
+                "--server",
+                "--record-feedback",
+                "--feedback-case",
+                "socket-fixture",
+            ],
+        ]
+        .concat(),
+    )?;
+    assert_eq!(recorded.stdout, ordinary.stdout);
+    let diagnostics = String::from_utf8(recorded.stderr)?;
+    let query_id = diagnostics
+        .trim()
+        .strip_prefix("Feedback query ID ")
+        .context("missing socket feedback receipt")?;
+    let export = fixture.run(&["feedback", "export"])?;
+    let printed = String::from_utf8(export.stdout)?;
+    assert!(!printed.contains("TransportGuard") && !printed.contains("private fixture"));
+    let data: Value = serde_json::from_str(&printed)?;
+    let runs = data["runs"].as_array().context("missing feedback runs")?;
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0]["query_id"], query_id);
+    assert_eq!(runs[0]["parameters"]["case"], "socket-fixture");
+    assert_eq!(runs[0]["results"][0]["parent_id"], id);
+    server.stop()?;
+    Ok(())
+}
+
+#[test]
 fn socket_search_preserves_formats_visibility_and_rebuilds() -> Result<()> {
     let fixture = Fixture::new()?;
     let note = fixture.log_id("WriterLock guards commit publication")?;

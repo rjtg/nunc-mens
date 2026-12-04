@@ -1656,6 +1656,73 @@ mod tests {
     }
 
     #[test]
+    fn scoped_publication_and_rebuild_produce_equivalent_rows() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("repo");
+        fs::create_dir_all(root.join("docs/selected"))?;
+        let repo = Repo::new(&root)?;
+        repo.configure(&["docs".into()], true)?;
+        entries::persist_with_metadata(
+            &repo,
+            "PublicationMarker memory with metadata",
+            entries::parse_metadata(["topic=publication"])?,
+        )?;
+        let original = root.join("docs/selected/original.md");
+        let updated = root.join("docs/selected/replacement.md");
+        fs::write(&original, "# PublicationMarker\n\nOriginal source")?;
+        fs::write(
+            root.join("docs/sibling.md"),
+            "PublicationMarker untouched source",
+        )?;
+        let scoped = Index {
+            repo: &repo,
+            dir: temp.path().join("scoped"),
+        };
+        let rebuilt = Index {
+            repo: &repo,
+            dir: temp.path().join("rebuilt"),
+        };
+        let mut model = Mock::default();
+        scoped.refresh(&mut model, true)?;
+        fs::remove_file(original)?;
+        fs::write(
+            updated,
+            "# PublicationMarker\n\nReplacement source with new content",
+        )?;
+        let report = scoped.refresh_scoped(&mut model, Path::new("docs/selected"))?;
+        assert_eq!((report.embedded, report.deleted), (1, 1));
+        rebuilt.refresh(&mut model, true)?;
+
+        let projection = |index: &Index<'_>| -> Result<Vec<Vec<String>>> {
+            let conn = open(&index.path(), true)?;
+            [
+                "SELECT json_array(id,text,revision,layout_key,json(layout),json(origin))
+                   FROM parents ORDER BY id",
+                "SELECT json_array(id,kind,path,timestamp,line_start,line_end,text,hash,hex(vector),
+                                   parent_id,json(chunk),section_start,section_end)
+                   FROM documents ORDER BY id",
+                "SELECT json_array(parent_id,key,value) FROM entry_metadata ORDER BY parent_id,key",
+                "SELECT json_array(parent_id,revision,json(stamp))
+                   FROM source_observations ORDER BY parent_id",
+            ]
+            .into_iter()
+            .map(|sql| {
+                let mut statement = conn.prepare(sql)?;
+                Ok(statement.query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+            .collect()
+        };
+        assert_eq!(projection(&scoped)?, projection(&rebuilt)?);
+        let reader = scoped.read(MODEL)?.context("missing scoped projection")?;
+        let manifest = reader
+            .input_manifest()?
+            .context("missing scoped manifest")?;
+        assert!(manifest.same_indexed_content(&Snapshot::read(&repo)?.input_manifest));
+        Ok(())
+    }
+
+    #[test]
     fn retained_reader_observes_commits_and_reopens_after_replacement() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().join("repo");
